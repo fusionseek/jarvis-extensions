@@ -20,7 +20,7 @@ v2 的目录**只列宿主真的做得到的**：声明得到、调不到的能�
 
 | 属性 | 值 |
 | --- | --- |
-| `sdk.version` | SDK 版本，`2.13.0` |
+| `sdk.version` | SDK 版本，`2.15.0` |
 | `host.version` / `host.channel` | 宿主版本（`CFBundleShortVersionString`）、`release` / `development` |
 | `environment` | `reduceMotion` / `reduceTransparency` / `increaseContrast` / `locale`。界面上的适配由宿主做；这里给出来是让扩展自己的逻辑也能让步 |
 
@@ -335,15 +335,26 @@ v1 的卡片动作与 `dismiss` 已删除（[11](11-inbox.md)）。
 
 #### `network.https` — 访问网络
 
-`net.fetch(url, { method, headers, body })` → `{ status, headers, text }`：
+`net.fetch(url, { method, headers, body | bodyFile, saveTo })` → `{ status, headers, text, saved? }`（形状真源是 jarvis-mac bridge schema 的 `$defs.netFetchRequest` / `netFetchResponse`）：
 
-- 只走 HTTPS；主机必须与 manifest `network.hosts` 里的某一个**完全相等**（后缀匹配会把 `evil-x.googleapis.com.attacker.tld` 放过去）；
-- 方法只认 GET / POST / PUT / DELETE；不带 cookie、不带 Jarvis 的任何凭据；宿主追加 `X-Jarvis-Extension: <id>/<version>`；
-- 响应 ≤ 5 MB、30 秒超时；每分钟 ≤ 60 次。
+- 只走 HTTPS；主机必须与 manifest `network.hosts` 里的某一个**完全相等**（后缀匹配会把 `evil-x.googleapis.com.attacker.tld` 放过去），**请求发出之前**就拦——先发再拦已经泄露了「有人在请求」；
+- 方法只认 GET / POST / PUT / DELETE；不带 cookie、不带 Jarvis 的任何凭据；宿主追加 `X-Jarvis-Extension: <id>/<version>`；重定向的落点也要在白名单里；
+- 文本响应 ≤ 5 MB（非 UTF-8 的 `text` 为空串）、30 秒无响应超时；每分钟 ≤ 60 次。
 - SDK 2.9：manifest `network.preferenceHosts` 点名的 `urlList` 偏好里、用户**此刻**填着的地址，主机一并放行（请求那一刻现读：用户删掉一条，下一次请求就拦）。
   一个扩展可以点名几项（「代理」点名订阅地址与规则集地址两项）；从别处来的地址（例如导入的配置文件里写着的）要用户自己贴进这几项才放行。
   同样只走 HTTPS、完全相等比较、重定向落点照样核对。为什么认偏好而不认页面里的输入框：偏好的控件是宿主画的，值只可能来自用户亲手输入；
   页面里的输入框扩展自己就能填，宿主分不出是谁写的。
+
+SDK 2.15 的两样（jarvis-mac `specs/20261102-153251-files-image-resize-tinypng` H-1 / H-2，给文件管理器的两个扩展点用）：`net.fetch` 原来只收发 UTF-8 文本，
+扩展没法把**文件本身**发出去、也没法把**响应存成文件**；补的是这两件的通用原语，「传几次、先传后取、怎么认证」由扩展自己拼。
+
+| 字段 | 规则 | 为什么 |
+| --- | --- | --- |
+| `bodyFile: 句柄` | 请求体就是那个文件的字节，宿主从磁盘流式上传。句柄（`file-` + 32 位十六进制）**只认这一次** `files.actions · run` / `files.details · inspect` 颁的、还没收回的（入参 `request.files[].file`），别的一律 `capability.undeclared`；文件夹 `invalid.argument`；≤ 256 MiB（`host.failure`）。与 `body` 二选一（`invalid.argument`）。宿主**不猜** `Content-Type`，扩展自己在 `headers` 里写 | 扩展看不到路径，只能把用户此刻选中的那几个文件发出去；256 MiB 够一张相机原图、一段短视频，又拦得住把整块磁盘往外送 |
+| `saveTo: { directory, output }` | **只有 2xx 的响应**从网络直接写进那个产物（≤ 256 MiB；超限或写到一半失败，宿主删掉半截、以 `host.failure` 拒绝），结果里 `text` 为空串、多一个 `saved: { output, byteCount }`；非 2xx 照旧以文本返回（≤ 5 MB）。`directory` 只认这一次 `files.actions · run` 颁的暂存目录（`code.format` 的工作目录不行——那是用户自己的文件夹），否则 `capability.undeclared`；`output` 与 `process.run` 的 `{ output }` 同一条规矩（1–255 个 UTF-8 字节、不以 `.` 开头、不带 `/` `:` 与控制字符），暂存目录里已经有同名的也是 `invalid.argument` | 写只写进宿主给的空暂存目录，产物照旧由 Jarvis 放进当前文件夹、⌘Z 可撤销；错误响应是服务的一句说明，扩展要读得到它才能告诉用户错在哪 |
+
+其余照旧：同一张主机白名单、只走 HTTPS、30 秒无响应超时、没有 cookie。参考实现：[`extensions/tinypng`](../extensions/tinypng)（`POST` 原图 → `GET` 压好的那一份存成产物）。
+用了这两样的扩展写 `"sdk": "^2.15.0"`，`minimumJarvisVersion` 写带这两样的那一版 Jarvis：更早的宿主不认这两个字段——请求照发、请求体是空的，响应也不会存成产物。
 
 ### 受限执行（指令域，SDK 2）
 

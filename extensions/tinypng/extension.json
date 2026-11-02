@@ -1,0 +1,60 @@
+{
+  "manifestVersion": 2,
+  "id": "tinypng",
+  "version": "1.0.0",
+  "name": "TinyPNG",
+  "symbol": "leaf",
+  "description": "在「文件」里长按 PNG / JPEG / WebP / AVIF，转盘上的「TinyPNG」把图交给 TinyPNG 压缩，压好的放回当前文件夹；要填 TinyPNG 的 API key。",
+  "author": {
+    "name": "fusionseek",
+    "github": "fusionseek"
+  },
+  "main": "dist/extension.js",
+  "sdk": "^2.15.0",
+  "minimumJarvisVersion": "3.3.4",
+  "capabilities": [
+    {
+      "id": "network.https",
+      "reason": "把你选中的图片传给 TinyPNG 压缩，再把压好的取回来"
+    }
+  ],
+  "network": {
+    "hosts": ["api.tinify.com"]
+  },
+  "contributes": {
+    "services": [
+      {
+        "point": "files.actions",
+        "id": "tinify",
+        "title": "TinyPNG",
+        "subtitle": "用 TinyPNG 压缩 PNG、JPEG、WebP 与 AVIF：格式不变、体积变小",
+        "notes": [
+          "长按选中的 PNG / JPEG / WebP / AVIF → 转盘上的「TinyPNG」，一次至多 200 张",
+          "图片会上传到 TinyPNG 的服务器（api.tinify.com）压缩，再把压好的取回来",
+          "压好的叫「原名 + 后缀」，放在当前文件夹；原图不动，⌘Z 把产物移到废纸篓",
+          "一张一张传；压完不比原图小的那张不交产物",
+          "API key 在 tinypng.com/developers 免费申请，每月前 500 张免费"
+        ],
+        "preferences": [
+          {
+            "key": "apiKey",
+            "type": "secret",
+            "title": "API key",
+            "description": "在 tinypng.com/developers 免费申请，每月前 500 张免费；存钥匙串",
+            "placeholder": "TinyPNG 的 API key"
+          },
+          {
+            "key": "suffix",
+            "type": "text",
+            "title": "产物后缀",
+            "description": "压好的图叫「原名 + 后缀」，例如 photo-tiny.png；放进文件夹时撞了名，Jarvis 会改成「名字 2」。清空会恢复成 -tiny",
+            "default": "-tiny",
+            "maxLength": 32,
+            "monospaced": true
+          }
+        ]
+      }
+    ]
+  },
+  "inbox": false
+}

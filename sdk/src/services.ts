@@ -664,6 +664,8 @@ export interface CodeHighlightEngine {
 // 形状真源是 jarvis-mac `contracts/schemas/extensions/bridge.v2.schema.json` 的 `$defs.fileActions*`，这里是它的投影。
 // 你只声明动作、执行一次；「选中 → 执行 → 产物放进当前文件夹 → 选中产物 → ⌘Z 撤销」由 Jarvis 拼。
 // 文件经句柄交过来，你看不到路径：把句柄交给 `jarvis.process.run` 的 `{ file }`，产物写进入参里的暂存目录（`directory` + `{ output }`）。
+// SDK 2.15：交给网络服务处理的，把句柄交给 `jarvis.net.fetch` 的 `bodyFile`（文件当请求体传上去），
+// 取回来的结果用 `saveTo: { directory, output }` 直接存成暂存目录里的产物。
 
 /** 宿主的文件类别（与文件管理器图标颜色同一套）。 */
 export type FileCategory =
@@ -720,7 +722,10 @@ export interface FileActionsDescription {
 
 /** `run` 的一个入参文件。 */
 export interface FileActionFile {
-  /** 文件句柄（`file-` + 32 位十六进制），只在这一次调用里有效：交给 `jarvis.process.run` 的 `{ file }`。 */
+  /**
+   * 文件句柄（`file-` + 32 位十六进制），只在这一次调用里有效：交给 `jarvis.process.run` 的 `{ file }`，
+   * 或（SDK 2.15）`jarvis.net.fetch` 的 `bodyFile`。
+   */
   file: string;
   /** 文件名（不含目录）。 */
   name: string;
@@ -739,7 +744,8 @@ export interface FileActionsRequest {
   /** 选中的文件（1–200 个），按用户看到的顺序。 */
   files: FileActionFile[];
   /**
-   * 一个空的暂存目录的句柄（`dir-` + 32 位十六进制）：交给 `jarvis.process.run({ directory })`，产物名用 `{ output: "名字" }` 写进去。
+   * 一个空的暂存目录的句柄（`dir-` + 32 位十六进制）：交给 `jarvis.process.run({ directory })`，产物名用 `{ output: "名字" }` 写进去；
+   * 或（SDK 2.15）交给 `jarvis.net.fetch` 的 `saveTo: { directory, output }`，把 2xx 的响应直接存成产物。
    * 调用结束后 Jarvis 把你交回的产物移进当前文件夹，暂存目录随即删掉。
    */
   directory: string;

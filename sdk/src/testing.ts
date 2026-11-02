@@ -24,6 +24,10 @@
  *
  * SDK 2.10：`orb.update` 同样由替身接住，收下的读数（含撤掉的 `null`）攒在 `orbModels`；`fakeDaemons()` 多答 `daemon.reload` 与 `tunnel.*`——
  * 网络助手装没装、用户取消管理员授权、别的 VPN 占着主网卡、配置没过守卫（守卫照宿主那张表演了最常见的几条），都能演。
+ *
+ * SDK 2.15：`serviceHandles()` 答「此刻在途的服务调用颁出去、还没收回的句柄」；`fakeNet()` 按宿主的规则答 `net.fetch`——
+ * 主机白名单与 HTTPS 在「发出去」之前拦、`bodyFile` / `saveTo` 只认这一次调用颁的句柄、只有 2xx 存成产物、同一个暂存目录里不许重名，
+ * 「文件传上去、结果取回来」的扩展（图片压缩、图床、云转换）靠它断言。
  */
 import type {
   CommitRequest,
@@ -49,10 +53,11 @@ import type {
   TunnelStartRequest,
   TunnelStatus,
 } from "./bridge.js";
-import type { AndroidApp, AndroidAppDetail, AndroidAppScope, AndroidDevice, AndroidTool, JarvisErrorShape } from "./capabilities.js";
+import type { NetFetchRequest } from "./bridge.js";
+import type { AndroidApp, AndroidAppDetail, AndroidAppScope, AndroidDevice, AndroidTool, JarvisErrorShape, NetResponse, NetSaveTarget } from "./capabilities.js";
 import { maximumAndroidAppDetailsPerCall } from "./capabilities.js";
 import type { ServicePoint } from "./manifest.js";
-import type { CodeFormatRequest, CodeHighlightRequest, FileActionsRequest, FileDetailsRequest, ProjectEngineRequest } from "./services.js";
+import type { CodeFormatRequest, CodeHighlightRequest, FileActionFile, FileActionsRequest, FileDetailsRequest, ProjectEngineRequest } from "./services.js";
 
 /** 异步桩。第二个参数可以往订阅 token 上推事件（`process.run` 推输出行就靠它）。 */
 export type AsyncStub = (params: unknown, host: TestHost) => Promise<unknown> | unknown;
@@ -67,6 +72,19 @@ export interface TestHostOptions {
   sync?: Record<string, SyncStub>;
   hostInfo?: { version: string; channel: "release" | "development" };
   environment?: { reduceMotion: boolean; reduceTransparency: boolean; increaseContrast: boolean; locale: string };
+}
+
+/**
+ * SDK 2.15：此刻在途的服务调用颁出去的句柄（`TestHost.serviceHandles()`）。调用一交回就收回，与宿主一样——
+ * 句柄「只在这一次调用里有效」，桩照这个查。
+ */
+export interface ServiceHandles {
+  /** 文件句柄 → 颁它的那一次调用与那一项（`files.actions · run` / `files.details · inspect` 的 `request.files`）。 */
+  files: ReadonlyMap<string, { callId: number; file: FileActionFile }>;
+  /**
+   * 目录句柄 → 颁它的那一次调用。`writable` 只对 `files.actions · run` 的暂存目录为真；`code.format · format` 的工作目录是用户自己的文件夹，只读。
+   */
+  directories: ReadonlyMap<string, { callId: number; writable: boolean }>;
 }
 
 /** 一次服务调用的结果。 */
@@ -141,6 +159,11 @@ export interface TestHost {
   cancelService(callId: number): void;
   /** 下一次 `callService` 会用的 callId。 */
   readonly nextCallId: number;
+  /**
+   * SDK 2.15：此刻在途（发出了、扩展还没交回）的服务调用颁出去的文件句柄与目录句柄。
+   * 桩要演「句柄只认这一次调用颁的」就查它——`fakeNet()` 的 `bodyFile` / `saveTo` 就是这么查的。
+   */
+  serviceHandles(): ServiceHandles;
   /** 等待所有在途的能力调用与合并的提交落定。 */
   settle(): Promise<void>;
   /** 按节点 `key` 或 `kind` 找到第一个节点。 */
@@ -186,7 +209,10 @@ export function createTestHost(options: TestHostOptions = {}): TestHost {
   const logs: { level: string; message: string; data: unknown }[] = [];
   let inflight: Promise<unknown>[] = [];
   let callCounter = 1;
-  const serviceWaiters = new Map<number, { resolve: (outcome: ServiceOutcome) => void; progress: unknown[] }>();
+  const serviceWaiters = new Map<
+    number,
+    { resolve: (outcome: ServiceOutcome) => void; progress: unknown[]; point: ServicePoint; method: ServiceCall["method"]; request: unknown }
+  >();
   // 替身自己接住的隐式能力：给了同名的桩就用桩（演拒绝）。
   const asyncStubs: Record<string, AsyncStub> = {
     "menuBar.update": () => null,
@@ -272,13 +298,14 @@ export function createTestHost(options: TestHostOptions = {}): TestHost {
     },
     callService(request) {
       const callId = callCounter++;
+      const point = request.point ?? "junkClean.engine";
       return new Promise<ServiceOutcome>((resolve) => {
-        serviceWaiters.set(callId, { resolve, progress: [] });
+        serviceWaiters.set(callId, { resolve, progress: [], point, method: request.method, request: request.request });
         dispatchToRuntime({
           type: "service",
           call: {
             callId,
-            point: request.point ?? "junkClean.engine",
+            point,
             service: request.service,
             method: request.method,
             params: {
@@ -293,6 +320,25 @@ export function createTestHost(options: TestHostOptions = {}): TestHost {
     },
     cancelService(callId) {
       dispatchToRuntime({ type: "serviceCancel", callId });
+    },
+    serviceHandles() {
+      const files = new Map<string, { callId: number; file: FileActionFile }>();
+      const directories = new Map<string, { callId: number; writable: boolean }>();
+      for (const [callId, waiter] of serviceWaiters) {
+        const request = (waiter.request ?? {}) as { files?: unknown; directory?: unknown };
+        const issuesFiles =
+          (waiter.point === "files.actions" && waiter.method === "run") || (waiter.point === "files.details" && waiter.method === "inspect");
+        if (issuesFiles && Array.isArray(request.files)) {
+          for (const file of request.files as FileActionFile[]) {
+            if (typeof file?.file === "string") files.set(file.file, { callId, file });
+          }
+        }
+        if (typeof request.directory === "string") {
+          if (waiter.point === "files.actions" && waiter.method === "run") directories.set(request.directory, { callId, writable: true });
+          if (waiter.point === "code.format" && waiter.method === "format") directories.set(request.directory, { callId, writable: false });
+        }
+      }
+      return { files, directories };
     },
     async settle() {
       // 在途调用会触发新的调用与提交，循环到没有新东西为止。SDK 里的合并提交与扩展的
@@ -1167,6 +1213,229 @@ export function fakeDaemons(options: { daemons?: FakeDaemonDeclaration[] } = {})
       settleExit(tunnelRun, how, "exited");
       pushTunnel({ kind: "exit", expected: false, ...how, lines: tunnelRun.logs.slice(-daemonExitTailLines) });
       restoreIfOrphaned();
+    },
+  };
+  return fake;
+}
+
+// ---------------------------------------------------------------------------
+// 网络的替身（SDK 2.15）
+// ---------------------------------------------------------------------------
+
+/**
+ * `fakeNet()` 交给 `reply` 的一次请求：已经过了宿主的那几道闸（白名单、HTTPS、方法、句柄）。
+ * 宿主追加的 `X-Jarvis-Extension` 不在 `headers` 里——这里只有扩展自己写的。
+ */
+export interface FakeNetRequest {
+  url: string;
+  method: "GET" | "POST" | "PUT" | "DELETE";
+  headers: Record<string, string>;
+  body?: string;
+  /** `bodyFile` 的句柄与它指的那一项（替身按在途调用颁的句柄查到的）：测试按名字、大小决定回什么。 */
+  bodyFile?: { handle: string; file: FileActionFile };
+  saveTo?: NetSaveTarget;
+}
+
+/** `reply` 的回答。 */
+export interface FakeNetReply {
+  /** 省略为 200。 */
+  status?: number;
+  headers?: Record<string, string>;
+  /** 响应正文。存成产物时它的 UTF-8 字节数就是写下的字节数，除非另给 `byteCount`。 */
+  text?: string;
+  /** 存成产物时写下的字节数：演一份二进制响应（图片、压缩包）不必真造那么多字节。 */
+  byteCount?: number;
+}
+
+/** 落进暂存目录的一份产物（`saveTo` + 2xx）。 */
+export interface FakeNetSaved {
+  /** 颁那个暂存目录的那一次服务调用。 */
+  callId: number;
+  directory: string;
+  output: string;
+  byteCount: number;
+  /** 从哪个地址取回来的。 */
+  url: string;
+}
+
+/** `fakeNet()` 收到的一次 `net.fetch`（含被拦的）：拦下的带 `error`，答了的带 `response`。 */
+export interface FakeNetCall {
+  params: NetFetchRequest;
+  response?: NetResponse;
+  error?: JarvisErrorShape;
+}
+
+/** 网络的替身。字段都可以在测试之间改，下一次调用读到的就是改过的。 */
+export interface FakeNet {
+  /** 放行的主机（manifest `network.hosts`）：完全相等、不分大小写，不认后缀。 */
+  hosts: string[];
+  /**
+   * 过了闸的每一次请求都交给它回答。抛一个 `JarvisErrorShape` = 网络那一头失败（宿主的 `host.failure` 「请求失败」）。
+   * 省略时一律以 `host.failure` 拒绝并写明「没有给 reply」——测试没想到的请求不该悄悄拿到一个 200。
+   */
+  reply: (request: FakeNetRequest) => FakeNetReply | Promise<FakeNetReply>;
+  /** 交给 `createTestHost({ async })` 的桩：`net.fetch`。 */
+  readonly stubs: Record<string, AsyncStub>;
+  /** 每一次调用（含被拦的），按先后。 */
+  readonly calls: FakeNetCall[];
+  /** 「发出去了」的请求（过了闸、交给了 `reply`），按先后：断言上传了哪个文件、带了什么头就看它。 */
+  readonly sent: FakeNetRequest[];
+  /** 落进暂存目录的产物，按先后。 */
+  readonly saved: FakeNetSaved[];
+  /** 下一次过了闸的请求（只一次）以 `error` 拒绝：演「网络断了」「超时」。 */
+  failNext(error: JarvisErrorShape): void;
+}
+
+/** `bodyFile` 与 `saveTo` 各自的上限：256 MiB（宿主 `ExtensionNetworkClient.fileByteLimit`）。 */
+const netFileByteLimit = 256 << 20;
+/** 文本响应的上限：5 MB（宿主 `ExtensionNetworkClient.responseByteLimit`）。 */
+const netTextByteLimit = 5 << 20;
+const netMethods: readonly FakeNetRequest["method"][] = ["GET", "POST", "PUT", "DELETE"];
+
+/** UTF-8 字节数（替身跑在 node 里，但 SDK 的类型环境只有 ES2020：不借 `Buffer` / `TextEncoder`）。 */
+function utf8ByteLength(text: string): number {
+  let count = 0;
+  for (const character of text) {
+    const code = character.codePointAt(0) ?? 0;
+    count += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  return count;
+}
+
+/** `https://user@host:443/path` → `host`（小写）；不是 https 为 `undefined`。照 URL 的规矩取主机：`@` 之前是用户名，`:` 之后是端口。 */
+function httpsHost(url: string): string | undefined {
+  const match = /^https:\/\/([^/?#]*)/i.exec(url);
+  if (!match) return undefined;
+  const authority = match[1] ?? "";
+  const host = authority.slice(authority.lastIndexOf("@") + 1).replace(/:\d*$/, "");
+  return host.toLowerCase();
+}
+
+/**
+ * 装一个假网络。规则照宿主（`docs/06-capabilities.md`「`network.https`」、jarvis-mac `ExtensionNetworkClient` 与 H-1 / H-2）：
+ *
+ * - 闸（都在「发出去」之前，被拦的请求 `reply` 看不到）：不是 `https://` 或主机不在 `hosts` 里 → `permission.denied`；
+ *   方法不是 GET / POST / PUT / DELETE、`body` 与 `bodyFile` 同时给 → `invalid.argument`；
+ * - `bodyFile`：只认此刻在途的服务调用颁的文件句柄（`host.serviceHandles()`），否则 `capability.undeclared`；文件夹 → `invalid.argument`；
+ *   `size` 超过 256 MiB → `host.failure`；
+ * - `saveTo`：`directory` 只认在途的 `files.actions · run` 颁的暂存目录（`code.format` 的工作目录不行），否则 `capability.undeclared`；
+ *   `output` 不是合法产物名（空、以 `.` 开头、带 `/` `:` 或控制字符、超过 255 个 UTF-8 字节）或这一次调用里已经存过同名（不分大小写，同 APFS 默认）→ `invalid.argument`；
+ * - 回答：带了 `saveTo` 且是 2xx 时记进 `saved`、返回 `{ status, headers, text: "", saved: { output, byteCount } }`（超过 256 MiB → `host.failure`）；
+ *   其余照旧返回文本（超过 5 MB → `host.failure`）。
+ *
+ * 它不演重定向、超时、每分钟 60 次的频率上限，也不真的读写任何文件。
+ *
+ * @param options.hosts 放行的主机（照 manifest 的 `network.hosts` 抄）。
+ * @param options.reply 回答；省略时一律拒绝。
+ * @returns 假网络：把 `stubs` 摊进 `createTestHost({ async })`。
+ */
+export function fakeNet(options: { hosts: string[]; reply?: FakeNet["reply"] }): FakeNet {
+  const calls: FakeNetCall[] = [];
+  const sent: FakeNetRequest[] = [];
+  const saved: FakeNetSaved[] = [];
+  let pendingFailure: JarvisErrorShape | undefined;
+
+  const refuse = (code: JarvisErrorShape["code"], message: string): never => {
+    throw { code, message } satisfies JarvisErrorShape;
+  };
+
+  const answer = async (params: NetFetchRequest, host: TestHost): Promise<NetResponse> => {
+    const raw = (params ?? {}) as Partial<Record<keyof NetFetchRequest, unknown>>;
+    if (typeof raw.url !== "string" || raw.url === "") return refuse("invalid.argument", "要一个地址");
+    const url = raw.url;
+    const hostname = httpsHost(url);
+    if (hostname === undefined) return refuse("permission.denied", "只放行 HTTPS");
+    if (hostname === "") return refuse("invalid.argument", "地址里没有主机名");
+    if (!fake.hosts.some((allowed) => allowed.toLowerCase() === hostname)) {
+      return refuse("permission.denied", `这个扩展没有声明要访问 ${hostname}`);
+    }
+    const method = (typeof raw.method === "string" ? raw.method.toUpperCase() : "GET") as FakeNetRequest["method"];
+    if (!netMethods.includes(method)) return refuse("invalid.argument", `不支持的方法 ${String(raw.method)}`);
+    const headers: Record<string, string> = {};
+    if (raw.headers !== undefined) {
+      if (typeof raw.headers !== "object" || raw.headers === null) return refuse("invalid.argument", "headers 要是一个对象");
+      for (const [name, value] of Object.entries(raw.headers as Record<string, unknown>)) {
+        if (typeof value !== "string") return refuse("invalid.argument", `请求头 ${name} 的值要是字符串`);
+        headers[name] = value;
+      }
+    }
+    if (raw.body !== undefined && raw.bodyFile !== undefined) return refuse("invalid.argument", "body 与 bodyFile 只能给一个");
+    if (raw.body !== undefined && typeof raw.body !== "string") return refuse("invalid.argument", "body 要是字符串");
+
+    const handles = host.serviceHandles();
+    const request: FakeNetRequest = { url, method, headers };
+    if (typeof raw.body === "string") request.body = raw.body;
+    if (raw.bodyFile !== undefined) {
+      const handle = typeof raw.bodyFile === "string" ? raw.bodyFile : "";
+      const issued = handles.files.get(handle);
+      if (!issued) return refuse("capability.undeclared", "要上传的文件只认 Jarvis 在这一次调用里给的句柄");
+      if (issued.file.folder) return refuse("invalid.argument", "要上传的是一个文件夹");
+      if ((issued.file.size ?? 0) > netFileByteLimit) return refuse("host.failure", "文件太大，传不上去");
+      request.bodyFile = { handle, file: issued.file };
+    }
+    let saveCallId: number | undefined;
+    if (raw.saveTo !== undefined) {
+      const target = (typeof raw.saveTo === "object" && raw.saveTo !== null ? raw.saveTo : {}) as Partial<Record<keyof NetSaveTarget, unknown>>;
+      const directory = typeof target.directory === "string" ? target.directory : "";
+      const issued = handles.directories.get(directory);
+      if (!issued || !issued.writable) return refuse("capability.undeclared", "响应只能存进 Jarvis 在这一次「文件」动作里给的暂存目录");
+      const output = typeof target.output === "string" ? target.output : "";
+      // 与宿主 `ExtensionFileActionsContract.isOutputName` 同一条：1–255 个 UTF-8 字节、不以点开头、不带 `/` `:` 与控制 / 格式字符。
+      if (output === "" || output.startsWith(".") || /[/:\p{Cc}\p{Cf}]/u.test(output) || utf8ByteLength(output) > 255) {
+        return refuse("invalid.argument", `产物名「${output}」要是一个不带路径、不以点开头的文件名`);
+      }
+      const taken = saved.some((entry) => entry.callId === issued.callId && entry.directory === directory && entry.output.toLowerCase() === output.toLowerCase());
+      if (taken) return refuse("invalid.argument", `暂存目录里已经有「${output}」了`);
+      request.saveTo = { directory, output };
+      saveCallId = issued.callId;
+    }
+
+    sent.push(request);
+    if (pendingFailure) {
+      const failure = pendingFailure;
+      pendingFailure = undefined;
+      throw failure;
+    }
+    const reply = await fake.reply(request);
+    const status = reply.status ?? 200;
+    const responseHeaders = { ...(reply.headers ?? {}) };
+    if (request.saveTo && saveCallId !== undefined && status >= 200 && status < 300) {
+      const byteCount = reply.byteCount ?? utf8ByteLength(reply.text ?? "");
+      if (byteCount > netFileByteLimit) return refuse("host.failure", "响应太大");
+      saved.push({ callId: saveCallId, directory: request.saveTo.directory, output: request.saveTo.output, byteCount, url });
+      return { status, headers: responseHeaders, text: "", saved: { output: request.saveTo.output, byteCount } };
+    }
+    const text = reply.text ?? "";
+    if (utf8ByteLength(text) > netTextByteLimit) return refuse("host.failure", "响应太大");
+    return { status, headers: responseHeaders, text };
+  };
+
+  const fake: FakeNet = {
+    hosts: [...options.hosts],
+    reply:
+      options.reply ??
+      ((request) => {
+        throw { code: "host.failure", message: `fakeNet 没有给 reply：${request.method} ${request.url}` } satisfies JarvisErrorShape;
+      }),
+    stubs: {
+      "net.fetch": async (params, host) => {
+        const call: FakeNetCall = { params: params as NetFetchRequest };
+        calls.push(call);
+        try {
+          const response = await answer(params as NetFetchRequest, host);
+          call.response = response;
+          return response;
+        } catch (error) {
+          if (isErrorShape(error)) call.error = error;
+          throw error;
+        }
+      },
+    },
+    calls,
+    sent,
+    saved,
+    failNext(error) {
+      pendingFailure = error;
     },
   };
   return fake;

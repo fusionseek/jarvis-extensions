@@ -507,22 +507,81 @@ export interface InboxAPI {
   post(message: InboxMessage): Promise<void>;
 }
 
+/** SDK 2.15：带了 `saveTo` 且响应是 2xx 时，响应体已经写进的那个产物。 */
+export interface NetSavedOutput {
+  /** 暂存目录里的产物名（就是 `saveTo.output`）：把它放进 `files.actions · run` 交回的 `outputs`。 */
+  output: string;
+  /** 写下的字节数（≤ 256 MiB）。 */
+  byteCount: number;
+}
+
 /** 一个 HTTPS 响应。 */
 export interface NetResponse {
   status: number;
+  /** 响应头。名字的大小写照服务器给的原样，读的时候按不分大小写比。 */
   headers: Record<string, string>;
-  /** UTF-8 文本；响应 ≤ 5 MB。 */
+  /** UTF-8 文本；响应 ≤ 5 MB；非 UTF-8 的为空串。响应体存成了产物（`saved`）时为空串。 */
   text: string;
+  /** SDK 2.15：只在带了 `saveTo` 且响应是 2xx 时有。非 2xx 不存，照旧以 `text` 返回，读得到服务的错误说明。 */
+  saved?: NetSavedOutput;
 }
+
+/**
+ * SDK 2.15：把响应存成 `files.actions · run` 暂存目录里的一个产物（形状真源是 jarvis-mac bridge schema 的 `$defs.netFetchRequest.saveTo`）。
+ */
+export interface NetSaveTarget {
+  /**
+   * 暂存目录的句柄（`dir-` + 32 位十六进制）：**只认这一次 `files.actions · run` 颁的 `request.directory`**。
+   * `code.format` 的工作目录句柄不行——那是用户自己的文件夹；别的一律 `capability.undeclared`。
+   */
+  directory: string;
+  /**
+   * 产物名：1–255 个 UTF-8 字节、不以 `.` 开头、不带 `/` `:` 与控制字符（与 `process.run` 的 `{ output }` 同一条规矩，不合规 `invalid.argument`）。
+   * 暂存目录里已经有这个名字时 `invalid.argument`——同一次 `run` 里两个产物要起不同的名字。
+   */
+  output: string;
+}
+
+/** `net.fetch` 的方法、请求头与 SDK 2.15 的 `saveTo`。 */
+interface NetFetchInitBase {
+  /** 省略为 `GET`。 */
+  method?: "GET" | "POST" | "PUT" | "DELETE";
+  /** 由扩展决定（含 `Content-Type`、`Authorization`）；宿主只追加 `X-Jarvis-Extension`。 */
+  headers?: Record<string, string>;
+  /**
+   * SDK 2.15：2xx 的响应体不进 `text`，而是从网络直接写进暂存目录里的一个产物（≤ 256 MiB；超限或写到一半失败，宿主删掉半截、以 `host.failure` 拒绝），
+   * 结果里 `text` 为空串、多一个 `saved`。非 2xx 照旧以文本返回（≤ 5 MB），扩展读得到服务的错误说明。
+   */
+  saveTo?: NetSaveTarget;
+}
+
+/**
+ * `net.fetch` 的 `init`（形状真源是 jarvis-mac bridge schema 的 `$defs.netFetchRequest`）。`body` 与 `bodyFile`（SDK 2.15）**二选一**：
+ *
+ * - `body`：请求体文本（UTF-8）。
+ * - `bodyFile`：一个文件句柄（`file-` + 32 位十六进制）——**只认这一次服务调用颁的**（`files.actions · run` / `files.details · inspect`
+ *   入参 `request.files[].file`），别的一律 `capability.undeclared`。请求体就是那个文件的字节，宿主从磁盘流式上传；不能是文件夹（`invalid.argument`），
+ *   ≤ 256 MiB（`host.failure`）。宿主**不猜** `Content-Type`，扩展自己在 `headers` 里写。
+ */
+export type NetFetchInit = NetFetchInitBase & ({ body?: string; bodyFile?: never } | { bodyFile: string; body?: never });
 
 /** 网络。 */
 export interface NetAPI {
   /**
-   * `network.https`。只放行 manifest `network.hosts` 里的主机（完全相等）、只走 HTTPS、30 秒超时；
+   * `network.https`。只放行 manifest `network.hosts` 里的主机（完全相等，请求发出之前就拦）、只走 HTTPS、30 秒无响应超时；
    * 没有 cookie、没有重定向到白名单之外的主机。宿主追加一个 `X-Jarvis-Extension: <id>/<version>`。
    * SDK 2.9 起还放行 `network.preferenceHosts` 点名的 `urlList` 偏好里、用户此刻填着的地址的主机（请求那一刻现读）。
+   *
+   * SDK 2.15（jarvis-mac `specs/20261102-153251-files-image-resize-tinypng` H-1 / H-2）：文件动作里可以**把选中的文件当请求体**（`bodyFile`）、
+   * **把响应存成产物**（`saveTo`）——「传上去、取回来」由扩展自己拼（传几次、先传后取、怎么认证），句柄只在这一次调用里有效，写只写进暂存目录，
+   * 产物照旧由 Jarvis 放进当前文件夹（可撤销）。
+   *
+   * @param url `https://` 地址（≤ 8192 字）。
+   * @param init 方法、请求头、请求体（`body` 或 `bodyFile`）与 `saveTo`；省略为一次不带请求体的 GET。
+   * @returns 响应；存成了产物时 `text` 为空串、带 `saved`。被拦下以 `permission.denied` / `capability.undeclared` / `invalid.argument` 拒绝，
+   *   网络不通、超时、超限以 `host.failure` 拒绝。
    */
-  fetch(url: string, init?: { method?: "GET" | "POST" | "PUT" | "DELETE"; headers?: Record<string, string>; body?: string }): Promise<NetResponse>;
+  fetch(url: string, init?: NetFetchInit): Promise<NetResponse>;
 }
 
 /** 一次 `process.run` 的结果。 */

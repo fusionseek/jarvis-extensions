@@ -129,6 +129,7 @@
 - [ ] 快传：不在 `sendText` 前悄悄 `start()`；服务没开时给用户一颗按钮
 - [ ] 剪贴板：只在用户动作里读
 - [ ] 网络：只访问 `network.hosts` 里的主机；请求里没有用户没同意的数据
+- [ ] 网络 · 文件（SDK 2.15）：`net.fetch` 的 `bodyFile` 把用户选中的文件原样传出本机——README 与 `network.https` 的 `reason` 写明传给谁；只在用户点了的那一次动作里传；`saveTo` 的产物进了 `outputs`、不另找地方写
 - [ ] 存储：只存该记住的小东西；`secret` 偏好没有被写进 `storage`、日志或白名单之外的请求
 - [ ] `permissions.request` 与 `panel.collapse` 只在用户动作的回调里调（宿主这一版没有硬拦）
 

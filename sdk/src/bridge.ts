@@ -14,7 +14,7 @@
  * 常驻进程与系统代理的状态在宿主手里，两边各自 `status` 读同一份。
  */
 import type { FileHandle, UINode } from "./ui.js";
-import type { JarvisErrorShape } from "./capabilities.js";
+import type { JarvisErrorShape, NetFetchInit, NetResponse } from "./capabilities.js";
 import type { CommandPresentation, ServicePoint } from "./manifest.js";
 import type { CodeFormatMethod, CodeFormatRequest, CodeHighlightMethod, CodeHighlightRequest, FileActionsMethod, FileActionsRequest, FileDetailsMethod, FileDetailsRequest, JunkCleanMethod, LauncherAppsMethod, ProjectEngineMethod, ProjectEngineRequest } from "./services.js";
 
@@ -441,6 +441,20 @@ export interface MenuBarExtrasPressResult {
  * `none` 1.5 s 内没有菜单打开（弹的是窗口、自绘面板，或什么都没弹）。`closed` / `none` 之后不再推。
  */
 export type MenuBarMenuState = "opened" | "closed" | "none";
+
+// ---------------------------------------------------------------------------
+// 网络（SDK 2.15 起有 schema）：`$defs.netFetchRequest` / `netFetchResponse`。语义见 jarvis-mac
+// `specs/20261102-153251-files-image-resize-tinypng` H-1…H-3。
+// ---------------------------------------------------------------------------
+
+/**
+ * `net.fetch` 上线缆的 params：`jarvis.net.fetch(url, init)` 摊平成 `{ url, ...init }`。
+ * `body` 与 `bodyFile` 二选一；`bodyFile` 只认这一次服务调用颁的文件句柄，`saveTo.directory` 只认这一次 `files.actions · run` 颁的暂存目录。
+ */
+export type NetFetchRequest = { url: string } & NetFetchInit;
+
+/** `net.fetch` 的返回：非 UTF-8 的响应 `text` 为空串；文本响应 ≤ 5 MB；带了 `saveTo` 且是 2xx 时 `text` 为空串、带 `saved`。 */
+export type NetFetchResponse = NetResponse;
 
 // ---------------------------------------------------------------------------
 // 常驻进程（SDK 2.9）：`$defs.daemonID` / `controlPort` / `daemonStartRequest` / `daemonStatus` / `daemonEvent` /

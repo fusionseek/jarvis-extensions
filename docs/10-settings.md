@@ -131,6 +131,8 @@ Git 文件 diff 页里**工作区那一份**文件（未暂存 / 已暂存改动
 Jarvis「文件」（内置文件管理器）的**文件动作**：扩展在 `describe` 里报动作（名字、SF Symbol、认哪些类别 / 扩展名、文件 / 文件夹、几项、进不进转盘），
 按选中的类型出现在长按转盘（紫色扇面）、右键菜单与「更多」里。点了之后宿主把文件句柄与一个空暂存目录的句柄交给 `run`，扩展经 `process.run` 的
 `{ file }` / `{ output }` 把产物写进暂存目录、交回产物名；宿主把产物移进当前文件夹、选中、⌘Z 可撤销。（jarvis-mac `specs/20261031-080031-file-manager-p2-actions-ring` A。）
+SDK 2.15 起交给网络服务处理的也走这一条：`net.fetch` 的 `bodyFile` 把选中的文件当请求体传上去，`saveTo: { directory, output }` 把 2xx 的响应直接存成暂存目录里的产物
+（[06](06-capabilities.md)「`network.https`」；jarvis-mac `specs/20261102-153251-files-image-resize-tinypng` H）。
 
 | 规则 | 值 | 为什么 |
 | --- | --- | --- |
@@ -141,7 +143,8 @@ Jarvis「文件」（内置文件管理器）的**文件动作**：扩展在 `de
 | 产物 | 只收暂存目录的直接子项、不收符号链接；重名按「名字 2」避开；用户点 ✕ 取消时做了一半的产物不收 | 不让扩展借产物把别处的东西「交」出来 |
 | 设置画在哪 | 设置 › 文件 ·「文件动作」：它报的动作、偏好、授权与「重新检测」 | 工具多半在终端里装，切回来重问 |
 
-参考实现：模板 `templates/file-actions-sample`（系统自带的 sips 把图片转成 PNG / JPEG / HEIC）。
+参考实现：模板 `templates/file-actions-sample`（系统自带的 sips 把图片转成 PNG / JPEG / HEIC）；[`extensions/file-convert`](../extensions/file-convert)「文件转换」（组与逐文件进度）；
+[`extensions/tinypng`](../extensions/tinypng)「TinyPNG」（`net.fetch` 传上去、取回来，没有外部进程）。
 
 ### 设置 › 文件 · 文件详情（`files.details`，SDK 2.13）
 

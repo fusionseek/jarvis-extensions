@@ -1,9 +1,9 @@
 {
   "registryVersion": 2,
-  "generatedAt": "2026-10-31T16:30:16.284Z",
+  "generatedAt": "2026-11-02T07:57:56.080Z",
   "source": {
     "repository": "https://github.com/fusionseek/jarvis-extensions",
-    "commit": "136ce9b0330d16297cd811185261708752c891b3"
+    "commit": "58e61f8b18a539b7231de9f964a6bfbb8a4d4dab"
   },
   "extensions": [
     {
@@ -51,7 +51,7 @@
       "path": "extensions/android-apps",
       "bundle": {
         "path": "extensions/android-apps/dist/extension.js",
-        "sha256": "ddb41fc02f9921f7a941356b1a44a2531d04b088548a16a89001f4d50388353f",
+        "sha256": "f7464b95961192a5970a3f33984278243060b7b58be697e7148e5ca9ebe9ea13",
         "byteCount": 69094
       },
       "updatedAt": "2026-10-31T23:38:15+08:00"
@@ -390,7 +390,7 @@
       "path": "extensions/code-format",
       "bundle": {
         "path": "extensions/code-format/dist/extension.js",
-        "sha256": "5581a25861d2b6e30cf83dbb18b164cd5a7ab603e0e698791656d2e55498691c",
+        "sha256": "fb97fd255a05709313bcacf40fdf25fa228d097c228f707096304bb59bb620a7",
         "byteCount": 43410
       },
       "updatedAt": "2026-10-31T23:38:15+08:00"
@@ -430,7 +430,7 @@
       "path": "extensions/code-highlight",
       "bundle": {
         "path": "extensions/code-highlight/dist/extension.js",
-        "sha256": "685d51e9f215163849dc1d9f617a117fa751260ed074d1888a736a2c366c2f73",
+        "sha256": "49a286a5ebb3bddc364cf70d49c7acf5419bcb06fc6d68428d6b69d6f0532297",
         "byteCount": 65641
       },
       "updatedAt": "2026-10-31T23:38:15+08:00"
@@ -1710,10 +1710,10 @@
       "path": "extensions/file-convert",
       "bundle": {
         "path": "extensions/file-convert/dist/extension.js",
-        "sha256": "1231fd9550bd98cbe8e1542ef728e99d9abd982f4ac54768a0832a1bec99a29c",
+        "sha256": "267ea7eda57e5dbb1f3aafa21c56557c4f41303a90a92cb1f3e33271a23a5381",
         "byteCount": 58207
       },
-      "updatedAt": "2026-10-31T23:44:32+08:00"
+      "updatedAt": "2026-11-01T00:30:38+08:00"
     },
     {
       "manifest": {
@@ -1791,7 +1791,7 @@
       "path": "extensions/github-project",
       "bundle": {
         "path": "extensions/github-project/dist/extension.js",
-        "sha256": "e59a79549dbc4245a4ed16f46cc4288934d8d6e9b369cdbd4d2e11edd9c685ec",
+        "sha256": "ec3a31e6d15c210c66a7521283f2c5b2dd54aec4c84eac5487877462b919c7ad",
         "byteCount": 97554
       },
       "updatedAt": "2026-10-31T23:38:15+08:00"
@@ -1932,7 +1932,7 @@
       "path": "extensions/http-status",
       "bundle": {
         "path": "extensions/http-status/dist/extension.js",
-        "sha256": "b992ddea3683f86dec3ec5c15d2d11c7c2378dfbfb8a54a2dcb6e5810b4c4eb0",
+        "sha256": "3cc280efa668a31ab1d152eb9edd7c26e70066e7613ea4a6c3ec569811bd00cd",
         "byteCount": 129436
       },
       "updatedAt": "2026-10-31T23:38:15+08:00"
@@ -2103,7 +2103,7 @@
       "path": "extensions/input-source",
       "bundle": {
         "path": "extensions/input-source/dist/extension.js",
-        "sha256": "aa5ae7def069b8eeb0a0a4437648828844c561bb81e71b8dc970507559cb69f7",
+        "sha256": "d678e654c19a12712a4dcb413f4c1789a49f1d9dfcf9744c04fe1d1a048bb47e",
         "byteCount": 102618
       },
       "updatedAt": "2026-10-31T23:38:15+08:00"
@@ -2157,7 +2157,7 @@
       "path": "extensions/mac-apps",
       "bundle": {
         "path": "extensions/mac-apps/dist/extension.js",
-        "sha256": "37f515b1353f35a91d6fff2f2ee3b83f863eeb3a7a732af17d3c6b80fc976bbf",
+        "sha256": "b60fdf323bcd2cb02bd3785407e76e590f1cf9191f9384da50bdbe6b3e80e487",
         "byteCount": 46666
       },
       "updatedAt": "2026-10-31T23:38:15+08:00"
@@ -2334,7 +2334,7 @@
       "path": "extensions/media-info",
       "bundle": {
         "path": "extensions/media-info/dist/extension.js",
-        "sha256": "1956df8350c7825d7adf24dc8b02b620e46102daec40aa3ce84a5bf7c8c8f888",
+        "sha256": "dd724491f563240fa45bd8cd57b6c7dbcfd6015467a28251a11044e088960ebd",
         "byteCount": 83356
       },
       "updatedAt": "2026-10-31T23:38:15+08:00"
@@ -2513,7 +2513,7 @@
       "path": "extensions/menubar",
       "bundle": {
         "path": "extensions/menubar/dist/extension.js",
-        "sha256": "5a7dee02214f2a50f752107a0073adb8edecb8cce5cff2c099916b5d163d6fa1",
+        "sha256": "f4f838da77789ff5ea38b74ac6c10dfc59746fcebd2ea6bd5bacab7ab23123a9",
         "byteCount": 67075
       },
       "updatedAt": "2026-10-31T23:38:15+08:00"
@@ -2637,7 +2637,7 @@
       "path": "extensions/mole-clean",
       "bundle": {
         "path": "extensions/mole-clean/dist/extension.js",
-        "sha256": "8576dab175071c8aa67e61a00dd5dd8452e40a3fb2d0e556d24b74545f14e818",
+        "sha256": "43d9bcb8e2137562d4b66a32cb5f73ad9609912ea39f180999d655d5a8ab5dda",
         "byteCount": 63485
       },
       "updatedAt": "2026-10-31T23:38:15+08:00"
@@ -2997,7 +2997,7 @@
       "path": "extensions/proxy",
       "bundle": {
         "path": "extensions/proxy/dist/extension.js",
-        "sha256": "944ca9b8758204c0c5f721a9e91549b1038a8b746998443e2fceef957273c40c",
+        "sha256": "e70d7a20a54f7b45c95c616cda912fcf2cc05c711c77362dcad21b914e0b9ef8",
         "byteCount": 348008
       },
       "updatedAt": "2026-10-31T23:38:15+08:00"
@@ -3089,10 +3089,81 @@
       "path": "extensions/send-to-phone",
       "bundle": {
         "path": "extensions/send-to-phone/dist/extension.js",
-        "sha256": "38876c6cd21db9df64fab1293e2a45fab8852a0609379351b9fb6af0f9a8c8bd",
+        "sha256": "a6af00cc3556cda26f71b905b670329c8c641ef017c129cdd2e6367c9adc6ac6",
         "byteCount": 48473
       },
       "updatedAt": "2026-10-31T23:38:15+08:00"
+    },
+    {
+      "manifest": {
+        "manifestVersion": 2,
+        "id": "tinypng",
+        "version": "1.0.0",
+        "name": "TinyPNG",
+        "symbol": "leaf",
+        "description": "在「文件」里长按 PNG / JPEG / WebP / AVIF，转盘上的「TinyPNG」把图交给 TinyPNG 压缩，压好的放回当前文件夹；要填 TinyPNG 的 API key。",
+        "author": {
+          "name": "fusionseek",
+          "github": "fusionseek"
+        },
+        "main": "dist/extension.js",
+        "sdk": "^2.15.0",
+        "minimumJarvisVersion": "3.3.4",
+        "capabilities": [
+          {
+            "id": "network.https",
+            "reason": "把你选中的图片传给 TinyPNG 压缩，再把压好的取回来"
+          }
+        ],
+        "network": {
+          "hosts": [
+            "api.tinify.com"
+          ]
+        },
+        "contributes": {
+          "services": [
+            {
+              "point": "files.actions",
+              "id": "tinify",
+              "title": "TinyPNG",
+              "subtitle": "用 TinyPNG 压缩 PNG、JPEG、WebP 与 AVIF：格式不变、体积变小",
+              "notes": [
+                "长按选中的 PNG / JPEG / WebP / AVIF → 转盘上的「TinyPNG」，一次至多 200 张",
+                "图片会上传到 TinyPNG 的服务器（api.tinify.com）压缩，再把压好的取回来",
+                "压好的叫「原名 + 后缀」，放在当前文件夹；原图不动，⌘Z 把产物移到废纸篓",
+                "一张一张传；压完不比原图小的那张不交产物",
+                "API key 在 tinypng.com/developers 免费申请，每月前 500 张免费"
+              ],
+              "preferences": [
+                {
+                  "key": "apiKey",
+                  "type": "secret",
+                  "title": "API key",
+                  "description": "在 tinypng.com/developers 免费申请，每月前 500 张免费；存钥匙串",
+                  "placeholder": "TinyPNG 的 API key"
+                },
+                {
+                  "key": "suffix",
+                  "type": "text",
+                  "title": "产物后缀",
+                  "description": "压好的图叫「原名 + 后缀」，例如 photo-tiny.png；放进文件夹时撞了名，Jarvis 会改成「名字 2」。清空会恢复成 -tiny",
+                  "default": "-tiny",
+                  "maxLength": 32,
+                  "monospaced": true
+                }
+              ]
+            }
+          ]
+        },
+        "inbox": false
+      },
+      "path": "extensions/tinypng",
+      "bundle": {
+        "path": "extensions/tinypng/dist/extension.js",
+        "sha256": "0a7e6943c5e2d1768d1074f1472af8282dbb872526a42c7b47ed26824083848f",
+        "byteCount": 46661
+      },
+      "updatedAt": "2026-11-02T07:57:55.936Z"
     },
     {
       "manifest": {
@@ -3328,7 +3399,7 @@
       "path": "extensions/translation",
       "bundle": {
         "path": "extensions/translation/dist/extension.js",
-        "sha256": "628eca9a75b09145e06eb605837db64a6dd5cee5054844d225e5a486f21ce565",
+        "sha256": "822022df2fa5a9f83804f197481816886737703fc46251d1ad6fab0895740056",
         "byteCount": 93702
       },
       "updatedAt": "2026-10-31T23:38:15+08:00"
