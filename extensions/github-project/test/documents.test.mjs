@@ -18,6 +18,9 @@ const queries = {
   ReadItem: source.readItem,
   ReadField: source.readField,
   RepositoryId: source.repositoryId,
+  IssueId: source.issueId,
+  IssueToDelete: source.issueToDelete,
+  ProjectItemPresence: source.projectItemPresence,
 };
 
 test("每一份查询都是恰好一个具名查询（可以带片段），过得了宿主的读闸门", () => {
@@ -36,7 +39,10 @@ test("每一份变更只有一个顶层字段，就是它的名字；变更集�
     assert.deepEqual(operation.fields, [name]);
   }
   assert.deepEqual([...names].sort(), [...declaredMutations].sort(), "代码会发的变更 = manifest 声明的变更，一个不多一个不少");
-  assert.equal(manifest.git.mutations.length, 18);
+  assert.equal(manifest.git.mutations.length, 20);
+  // jarvis-mac specs/20261104-225545-project-delete-derive-repos-ai-crash P-6：只有这两个删除类变更，且都在 manifest 里逐字声明。
+  assert.deepEqual(names.filter((name) => /^delete/.test(name)).sort(), ["deleteIssue", "deleteProjectV2Item"]);
+  assert.ok(declaredMutations.has("deleteProjectV2Item") && declaredMutations.has("deleteIssue"));
 });
 
 test("宿主闸门的移植：顶层片段展开、两个操作、订阅都被认出来", () => {

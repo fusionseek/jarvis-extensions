@@ -1,5 +1,5 @@
 /**
- * 对着构建产物跑：宿主替身在线缆另一端扮演 Jarvis，经 `project.engine` 调九个方法；
+ * 对着构建产物跑：宿主替身在线缆另一端扮演 Jarvis，经 `project.engine` 调十二个方法；
  * `git.hosting.*` 由假 GitHub 接住（按宿主闸门的规则判每一份文档）。**从不访问真的 GitHub。**
  *
  * 最后一条测试钉住：测试里真的发出去过的变更 = manifest `git.mutations`，一个不多一个不少。
@@ -52,13 +52,13 @@ beforeEach(() => {
 // describe
 // ---------------------------------------------------------------------------
 
-test("describe：token 有 project 时可用，八项可选能力，契约版本 1", async () => {
+test("describe：token 有 project 时可用，十一项可选能力，契约版本 1", async () => {
   assert.deepEqual(await value("describe", undefined, "projectEngineDescribe"), {
     contractVersion: 1,
     ready: true,
     summary: "已接上 GitHub · fusionseek",
     hosting: "github",
-    features: ["nativeHierarchy", "nativeDependencies", "issueTypes", "createFields", "draftIssues", "createIterations", "createItems", "readItemsById", "addItems"],
+    features: ["nativeHierarchy", "nativeDependencies", "issueTypes", "createFields", "draftIssues", "createIterations", "createItems", "readItemsById", "addItems", "removeItems", "deleteIssues"],
   });
 });
 
@@ -749,14 +749,6 @@ test("planCreateItem / minimalItem：标题去空白、空正文省略、正文�
 });
 
 // ---------------------------------------------------------------------------
-// 收尾：变更的覆盖
-// ---------------------------------------------------------------------------
-
-test("测试里真的发出去过的变更 = manifest git.mutations（一个不多、一个不少）", () => {
-  assert.deepEqual([...github.usedMutations].sort(), [...declaredMutations].sort());
-});
-
-// ---------------------------------------------------------------------------
 // addItem（jarvis-mac specs/20261028-191224-git-push-error-proxy-dashboard-issue-links I-1：把已有的 Issue 加进 Project）
 // ---------------------------------------------------------------------------
 
@@ -811,4 +803,181 @@ test("addItem：找不到（或是 PR）时不加；编号不对什么都不发�
     content: { repository: "fusionseek/jarvis-mac", number: 117, title: "外部的 Issue", isOpen: true, url: EXISTING_URL },
     values: {},
   });
+});
+
+// ---------------------------------------------------------------------------
+// removeItem / deleteIssue（jarvis-mac specs/20261104-225545-project-delete-derive-repos-ai-crash P-6：「项目」删除）
+// ---------------------------------------------------------------------------
+
+const removeRequest = { projectId: "PVT_kwHOAA", itemId: "PVTI_12" };
+const deleteRequest = { projectId: "PVT_kwHOAA", itemId: "PVTI_12", contentRef: { repository: "fusionseek/jarvis-mac", number: 12 } };
+const FORBIDDEN_DELETE = "fusionseek does not have the correct permissions to execute `DeleteIssue`";
+
+function removeHandlers() {
+  github.handlers.DeleteProjectV2Item = (variables) => ({ data: { deleteProjectV2Item: { deletedItemId: variables.input.itemId } } });
+  github.handlers.ProjectItemPresence = (variables) => ({
+    data: { project: { __typename: "ProjectV2", id: variables.projectId }, item: null },
+    errors: [{ type: "NOT_FOUND", path: ["item"], message: `Could not resolve to a node with the global id of '${variables.itemId}'` }],
+  });
+}
+
+function deleteHandlers(kind = "Issue") {
+  github.handlers.IssueToDelete = (variables) => ({
+    data: { repository: { issueOrPullRequest: kind === "Issue" ? { __typename: "Issue", id: `I_${variables.number}` } : { __typename: "PullRequest" } } },
+  });
+  github.handlers.DeleteIssue = () => ok("deleteIssue");
+}
+
+const notFound = (field) => ({ data: { [field]: null }, errors: [{ type: "NOT_FOUND", path: [field], message: "Could not resolve to a node with the global id of 'x'" }] });
+
+test("removeItem：deleteProjectV2Item 移出 Project，交回条目 id；不读、不写别的", async () => {
+  github.reset();
+  removeHandlers();
+  const result = await value("removeItem", removeRequest, "projectEngineRemovedItem");
+  assert.deepEqual(result, { itemId: "PVTI_12" });
+  assert.deepEqual(github.calls.map((c) => c.name), ["DeleteProjectV2Item"]);
+  assert.deepEqual(github.calls[0].fields, ["deleteProjectV2Item"]);
+  assert.equal(github.calls[0].via, "mutate");
+  assert.deepEqual(inputsOf("deleteProjectV2Item")[0], { projectId: "PVT_kwHOAA", itemId: "PVTI_12" });
+});
+
+test("removeItem：条目早被移走（NOT_FOUND，再读一次确认）按成功；Project 认不出、别的错误照常报 GitHub 的原话", async () => {
+  github.reset();
+  removeHandlers();
+  github.handlers.DeleteProjectV2Item = () => notFound("deleteProjectV2Item");
+  assert.deepEqual(await value("removeItem", removeRequest, "projectEngineRemovedItem"), { itemId: "PVTI_12" });
+  assert.deepEqual(github.calls.map((c) => c.name), ["DeleteProjectV2Item", "ProjectItemPresence"]);
+  assert.deepEqual(github.callsOf("ProjectItemPresence")[0].variables, { projectId: "PVT_kwHOAA", itemId: "PVTI_12" });
+
+  github.reset();
+  removeHandlers();
+  github.handlers.DeleteProjectV2Item = () => notFound("deleteProjectV2Item");
+  github.handlers.ProjectItemPresence = () => ({ data: { project: null, item: null }, errors: [{ type: "NOT_FOUND", message: "Could not resolve to a node" }] });
+  const hidden = await call("removeItem", removeRequest);
+  assert.equal(hidden.ok, false, "Project 都认不出时不当作「早被移走了」");
+  assert.match(hidden.error.message, /GitHub 拒绝了「移出 Project」：Could not resolve to a node/);
+
+  github.reset();
+  removeHandlers();
+  github.handlers.DeleteProjectV2Item = () => notFound("deleteProjectV2Item");
+  github.handlers.ProjectItemPresence = (variables) => ({ data: { project: { __typename: "ProjectV2", id: variables.projectId }, item: { __typename: "ProjectV2Item", project: { id: variables.projectId } } } });
+  assert.equal((await call("removeItem", removeRequest)).ok, false, "条目还在这个 Project 里时照常报错");
+
+  github.reset();
+  removeHandlers();
+  github.handlers.DeleteProjectV2Item = () => ({ data: { deleteProjectV2Item: null }, errors: [{ type: "FORBIDDEN", message: "Resource not accessible by integration" }] });
+  const forbidden = await call("removeItem", removeRequest);
+  assert.equal(forbidden.ok, false);
+  assert.match(forbidden.error.message, /Resource not accessible by integration/);
+  assert.equal(github.callsOf("ProjectItemPresence").length, 0, "权限错误不再读一次");
+
+  github.reset();
+  removeHandlers();
+  const bad = await call("removeItem", { projectId: "PVT_kwHOAA", itemId: "" });
+  assert.equal(bad.ok, false);
+  assert.equal(github.calls.length, 0, "入参不对什么都不发");
+});
+
+test("deleteIssue：认出 Issue 的节点 id → deleteIssue，交回条目 id", async () => {
+  github.reset();
+  deleteHandlers();
+  const result = await value("deleteIssue", deleteRequest, "projectEngineRemovedItem");
+  assert.deepEqual(result, { itemId: "PVTI_12" });
+  assert.deepEqual(github.calls.map((c) => c.name), ["IssueToDelete", "DeleteIssue"]);
+  assert.deepEqual(github.callsOf("IssueToDelete")[0].variables, { owner: "fusionseek", name: "jarvis-mac", number: 12 });
+  assert.equal(github.callsOf("IssueToDelete")[0].via, "query");
+  assert.deepEqual(github.callsOf("DeleteIssue")[0].fields, ["deleteIssue"]);
+  assert.deepEqual(inputsOf("deleteIssue")[0], { issueId: "I_12" });
+});
+
+test("deleteIssue：PR 不能删除——拒绝，什么都不删", async () => {
+  github.reset();
+  deleteHandlers("PullRequest");
+  const result = await call("deleteIssue", deleteRequest);
+  assert.equal(result.ok, false);
+  assert.match(result.error.message, /fusionseek\/jarvis-mac#12 是 Pull Request：PR 不能删除/);
+  assert.equal(github.callsOf("DeleteIssue").length, 0);
+});
+
+test("deleteIssue：Issue 早被删了按成功；认出来到删之间被删了也按成功；仓库认不出时报错", async () => {
+  github.reset();
+  deleteHandlers();
+  github.handlers.IssueToDelete = () => ({
+    data: { repository: { issueOrPullRequest: null } },
+    errors: [{ type: "NOT_FOUND", path: ["repository", "issueOrPullRequest"], message: "Could not resolve to an issue or pull request with the number of 12." }],
+  });
+  assert.deepEqual(await value("deleteIssue", deleteRequest, "projectEngineRemovedItem"), { itemId: "PVTI_12" });
+  assert.equal(github.callsOf("DeleteIssue").length, 0, "早就不在了，不发删除");
+
+  github.reset();
+  deleteHandlers();
+  let reads = 0;
+  github.handlers.IssueToDelete = () =>
+    (reads += 1) === 1
+      ? { data: { repository: { issueOrPullRequest: { __typename: "Issue", id: "I_12" } } } }
+      : { data: { repository: { issueOrPullRequest: null } }, errors: [{ type: "NOT_FOUND", message: "Could not resolve to an issue or pull request with the number of 12." }] };
+  github.handlers.DeleteIssue = () => notFound("deleteIssue");
+  assert.deepEqual(await value("deleteIssue", deleteRequest, "projectEngineRemovedItem"), { itemId: "PVTI_12" });
+  assert.deepEqual(github.calls.map((c) => c.name), ["IssueToDelete", "DeleteIssue", "IssueToDelete"]);
+
+  github.reset();
+  deleteHandlers();
+  github.handlers.IssueToDelete = () => ({ data: { repository: null }, errors: [{ type: "NOT_FOUND", message: "Could not resolve to a Repository with the name 'fusionseek/jarvis-mac'." }] });
+  const missingRepository = await call("deleteIssue", deleteRequest);
+  assert.equal(missingRepository.ok, false, "看不到的私有仓库与删掉的仓库长得一样，不当作删成了");
+  assert.match(missingRepository.error.message, /找不到仓库 fusionseek\/jarvis-mac/);
+  assert.equal(github.callsOf("DeleteIssue").length, 0);
+
+  github.reset();
+  deleteHandlers();
+  github.handlers.IssueToDelete = () => ({ data: { repository: { issueOrPullRequest: null } }, errors: [{ type: "FORBIDDEN", message: "Resource protected by organization SAML enforcement." }] });
+  const saml = await call("deleteIssue", deleteRequest);
+  assert.equal(saml.ok, false, "读不到的原因不是 NOT_FOUND 时不当作早被删了");
+  assert.match(saml.error.message, /SAML/);
+});
+
+test("deleteIssue：没有权限时把 GitHub 的原话交回（宿主改写成人话），不吞掉；入参不对什么都不发", async () => {
+  github.reset();
+  deleteHandlers();
+  github.handlers.DeleteIssue = () => ({ data: { deleteIssue: null }, errors: [{ type: "FORBIDDEN", path: ["deleteIssue"], message: FORBIDDEN_DELETE }] });
+  const forbidden = await call("deleteIssue", deleteRequest);
+  assert.equal(forbidden.ok, false);
+  assert.ok(forbidden.error.message.includes(FORBIDDEN_DELETE), forbidden.error.message);
+  assert.deepEqual(github.calls.map((c) => c.name), ["IssueToDelete", "DeleteIssue"], "权限错误不再读一次、不重试");
+
+  github.reset();
+  deleteHandlers();
+  github.handlers.DeleteIssue = () => ({ data: null, errors: [{ type: "INSUFFICIENT_SCOPES", message: "Your token has not been granted the required scopes to execute this query. The 'deleteIssue' field requires one of the following scopes: ['repo']" }] });
+  const scopes = await call("deleteIssue", deleteRequest);
+  assert.equal(scopes.ok, false);
+  assert.match(scopes.error.message, /GitHub 拒绝了「删除 Issue」：Your token has not been granted/, "删 Issue 要的是 repo，不改写成「缺 Projects 权限」");
+
+  for (const contentRef of [undefined, { repository: "fusionseek/jarvis-mac", number: 0 }, { repository: "jarvis-mac", number: 12 }]) {
+    github.reset();
+    deleteHandlers();
+    const bad = await call("deleteIssue", { ...deleteRequest, contentRef });
+    assert.equal(bad.ok, false);
+    assert.equal(github.calls.length, 0, "入参不对什么都不发");
+  }
+});
+
+test("planRemoveItem / planDeleteIssue / onlyNotFound", async () => {
+  const source = await loadSource();
+  assert.deepEqual(source.planRemoveItem(removeRequest), removeRequest);
+  assert.throws(() => source.planRemoveItem({ projectId: "", itemId: "I" }), /缺少 projectId/);
+  assert.deepEqual(source.planDeleteIssue(deleteRequest), { projectId: "PVT_kwHOAA", itemId: "PVTI_12", repository: "fusionseek/jarvis-mac", owner: "fusionseek", name: "jarvis-mac", number: 12 });
+  assert.throws(() => source.planDeleteIssue({ ...deleteRequest, contentRef: { repository: "a/b", number: 1.5 } }), /正整数/);
+  assert.equal(source.onlyNotFound([]), false);
+  assert.equal(source.onlyNotFound([{ type: "NOT_FOUND", message: "x" }]), true);
+  assert.equal(source.onlyNotFound([{ message: "Could not resolve to a node with the global id of 'x'" }]), true);
+  assert.equal(source.onlyNotFound([{ type: "NOT_FOUND", message: "x" }, { type: "FORBIDDEN", message: "y" }]), false);
+});
+
+// ---------------------------------------------------------------------------
+// 收尾：变更的覆盖（必须是最后一条：前面每条测试真的发出去过的变更都要算进来）
+// ---------------------------------------------------------------------------
+
+test("测试里真的发出去过的变更 = manifest git.mutations（一个不多、一个不少）", () => {
+  assert.ok(declaredMutations.has("deleteProjectV2Item") && declaredMutations.has("deleteIssue"), "删除类变更逐字声明在 manifest 里");
+  assert.deepEqual([...github.usedMutations].sort(), [...declaredMutations].sort());
 });

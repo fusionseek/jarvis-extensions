@@ -23,7 +23,7 @@
 | 能力 | 档位 | 拿来做什么 | 宿主替你拦住的 |
 | --- | --- | --- | --- |
 | `git.hosting.read` | 中 | 读 Project 列表、字段结构、条目（含 Issue 的标签、指派人、里程碑、类型、父子、依赖）；改之前先把名字换成 id；改完读回那一条 | 只放行**查询**；token 不交给扩展 |
-| `git.hosting.write` | 高 | 把你在「项目」里的修改写回 Project 与 Issue；「新建」时在你选的仓库里建 Issue | 只放行下面 18 个变更（按顶层字段名逐个比对），别的一律拒绝 |
+| `git.hosting.write` | 高 | 把你在「项目」里的修改写回 Project 与 Issue；「新建」时在你选的仓库里建 Issue；你在 Jarvis 里确认之后把条目移出 Project、永久删除 Issue | 只放行下面 20 个变更（按顶层字段名逐个比对），别的一律拒绝 |
 
 **token 从不经过扩展。** 它用的是你在 `设置 · Git · Git 服务 · GitHub` 里填的那一把，留在 Jarvis 的钥匙串里；
 扩展交一份 GraphQL，Jarvis 替它执行、把 JSON 交回来。扩展**不联网**（没有 `network.https`）、**不跑命令**、**不读文件**。
@@ -56,6 +56,8 @@
 | `ReadItem` / `ReadField` | 改完、新建完读回那一条；加选项之前读字段的当前选项 |
 | `RepositoryId` | 新建条目之前认出你选的仓库（`createIssue` 只认仓库的节点 id） |
 | `IssueId` | 「加入 Project」之前认出那条 Issue（`addProjectV2ItemById` 只认节点 id）；读它的标题、链接、开关，读回失败时交回最小条目用 |
+| `IssueToDelete` | 「删除 Issue」之前按仓库与编号认出那一条是 Issue 还是 PR，Issue 时取节点 id（1.4.0 起） |
+| `ProjectItemPresence` | 「从 Project 移除」被 GitHub 以 NOT_FOUND 拒绝之后再读一次：Project 还认得出、条目已经不在，才按「早被移走了」算成功（1.4.0 起） |
 
 ### 改（`git.hosting.write`，manifest `git.mutations` 逐字）
 
@@ -75,9 +77,12 @@
 | `updateProjectV2Field` | 字段设置上「把新取值写回 Project」：给单选 / 多选加一个选项；迭代页「新增迭代」：给迭代字段加一个迭代 | 字段、**全部已有选项原样**（id、名字、颜色、说明）+ 新选项；或**全部已有迭代原样**（含已结束的：id、名字、开始日、天数）+ 新迭代 |
 | `createIssue` | 「项目」里的「新建」：在你选的仓库里建一条 Issue | 仓库、标题、正文（你写的 Markdown）——**只传这三项**：状态、迭代、标签这些由 Jarvis 随后经上面的变更写上 |
 | `addProjectV2ItemById` | 「新建」的第二步：把刚建的 Issue 加进这个 Project；1.3.4 起也用于「加入 Project」：把一条已有的 Issue 加进来（jarvis-mac `specs/20261028-191224-git-push-error-proxy-dashboard-issue-links` I-1） | Project、那条 Issue |
+| `deleteProjectV2Item` | 「从 Project 移除」/「删除草稿」（1.4.0 起，jarvis-mac `specs/20261104-225545-project-delete-derive-repos-ai-crash` P-6）：条目移出这个 Project，Issue 留在它的仓库里；草稿只存在于 Project 里，移出即删除 | Project、条目 |
+| `deleteIssue` | 「删除 Issue」（1.4.0 起，jarvis-mac `specs/20261104-225545-project-delete-derive-repos-ai-crash` P-6）：在 GitHub 上**永久删除**这条 Issue，标题、正文、评论一起消失，Project 里那一行随之消失。GitHub 只许仓库管理员删 | 那条 Issue |
 
-**不删任何东西**：没有删字段、删条目、删选项、删 Issue 的变更。Jarvis 也从不自己发起这些写入——
-每一次都是你在界面上的一个动作，或你在「Project 关联」里写下的 Git 事件规则，并且先过 Jarvis 的工作流与漂移守卫。
+**只在你确认之后删，而且只删这两样**：移出条目、删除 Issue 都先在 Jarvis 里弹一张确认卡片，你点了才发；
+没有删字段、删选项、删 PR 的变更。Jarvis 也从不自己发起任何写入——每一次都是你在界面上的一个动作，
+或你在「Project 关联」里写下的 Git 事件规则，并且先过 Jarvis 的工作流与漂移守卫。
 
 ## 怎么用
 
@@ -102,6 +107,9 @@
 - **新建 = 认出仓库 + 建 Issue + 加进 Project + 读回。** 交回给 Jarvis 的那一条已经在 Project 里，Jarvis 再经 `applyEdit`
   写上你在「新建」里预填的字段。Issue 建好之后就不理会取消：停在两步之间会留下一条不在 Project 里的 Issue，
   你在「项目」里看不到它、以为没建成，再点一次就重复了。读回失败不算失败，先交回 Issue 的编号、标题与链接，下次同步校正。
+- **移除与删除都幂等。** 条目早被移走、Issue 早被删，按成功交回——对你这与「删成了」是同一个结果，报错只会让批量删除卡在重试上。
+  「早就不在」必须是 GitHub 亲口说的 `NOT_FOUND`，并且再读一次确认（移除时 Project 还认得出、条目认不出；删除时仓库认得出、编号认不出）；
+  权限、限流照常报错，GitHub 的原话留在里面，Jarvis 把它改写成一句人话、原话附在后面。
 
 ## 已知边界
 
@@ -113,7 +121,10 @@
   之后要加，在 Jarvis 迭代页左栏点「新增迭代」（1.1.0 起；需要 Jarvis 带「新增迭代」的版本）：名字接着编号、从最后一个迭代结束的第二天开始。
 - **加迭代会把已结束的迭代一起写回。** GitHub 的迭代配置是整组替换：只写进行中 / 未开始的，已结束的迭代连同条目上的迭代值都会被删掉。
 - **新建只建 Issue。** 1.2.0 起（需要 Jarvis 带「新建」的版本）；不建草稿、不建 PR。仓库由你在「新建」里选，token 要能在那个仓库里建 Issue。
-- **加进 Project 失败时 Issue 不撤回。** 没有删 Issue 的变更；报错写明「Issue #编号 已建在 owner/name」，可以去 GitHub 上把它加进 Project 或关掉。
+- **加进 Project 失败时 Issue 不撤回。** 引擎从不自己删 Issue（`deleteIssue` 只在你确认删除时发）；报错写明「Issue #编号 已建在 owner/name」，可以去 GitHub 上把它加进 Project 或关掉。
+- **只有仓库管理员能删 Issue**（组织还可以整体关掉这项权限），不做权限预检：确认之后逐条交给 GitHub 判，没删成的 Jarvis 逐条写原因。
+  **PR 不能删除**，只能关闭：要删的那一条是 PR 时直接拒绝、什么都不发。
+- **仓库认不出时不删也不算删成。** 删掉的仓库与 token 看不到的私有仓库在 GitHub 那边长得一样，而后者里的 Issue 还在；报「找不到仓库」。
 - **新选项一律灰色、没有说明。** 颜色与说明在 GitHub 上改，不影响映射（映射认 id）。
 - **一次至多：** 列 Project 50 个（最近更新的在前）、字段 100 个、一页条目 100 条、每条字段值 50 个、指派人 20、标签 50、blocked by 20。
   被截掉的部分在表格里看不到；一个 Project 的字段本来就至多 50 个。
@@ -127,5 +138,5 @@
 
 - 扩展点契约：[`sdk/src/services.ts`](../../sdk/src/services.ts)（`project.engine`）、[`docs/10-settings.md`](../../docs/10-settings.md)
 - Git 操作域：[`sdk/src/capabilities.ts`](../../sdk/src/capabilities.ts)（`jarvis.git`）、[`docs/06-capabilities.md`](../../docs/06-capabilities.md)
-- 宿主一侧：`jarvis-mac/specs/20261015-123126-github-project-management/`（spec K / H 节）、`contracts/schemas/extensions/bridge.v2.schema.json`
+- 宿主一侧：`jarvis-mac/specs/20261015-123126-github-project-management/`（spec K / H 节）、`jarvis-mac/specs/20261104-225545-project-delete-derive-repos-ai-crash/`（P 节：移除与删除）、`contracts/schemas/extensions/bridge.v2.schema.json`
 - GitHub：[Projects v2 GraphQL](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-api-to-manage-projects)

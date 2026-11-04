@@ -1,4 +1,4 @@
-// jarvis-extension bundle · github-project@1.3.5 · sdk 2.15.0 · 由 scripts/build-extension.mjs 生成，请勿手改
+// jarvis-extension bundle · github-project@1.4.0 · sdk 2.15.0 · 由 scripts/build-extension.mjs 生成，请勿手改
 "use strict";
 (() => {
   // sdk/src/capabilities.ts
@@ -356,6 +356,12 @@
               case "addItem":
                 if (!engine.addItem) break;
                 return engine.addItem(request, context, signal);
+              case "removeItem":
+                if (!engine.removeItem) break;
+                return engine.removeItem(request, context, signal);
+              case "deleteIssue":
+                if (!engine.deleteIssue) break;
+                return engine.deleteIssue(request, context, signal);
             }
             break;
           }
@@ -1053,6 +1059,13 @@ ${itemFragment}`;
   var issueId = `query IssueId($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { issue(number: $number) { id title url state } }
 }`;
+  var issueToDelete = `query IssueToDelete($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { issueOrPullRequest(number: $number) { __typename ... on Issue { id } } }
+}`;
+  var projectItemPresence = `query ProjectItemPresence($projectId: ID!, $itemId: ID!) {
+  project: node(id: $projectId) { __typename id }
+  item: node(id: $itemId) { __typename ... on ProjectV2Item { project { id } } }
+}`;
   var readField = `query ReadField($id: ID!) {
   node(id: $id) {
     __typename
@@ -1098,7 +1111,10 @@ ${spec.fragments}` : ""}`;
       fragments: fieldConfigFragment
     },
     createIssue: { field: "createIssue", input: "CreateIssueInput", title: "\u5EFA Issue", selection: "issue { id number url }" },
-    addProjectV2ItemById: { field: "addProjectV2ItemById", input: "AddProjectV2ItemByIdInput", title: "\u52A0\u8FDB Project", selection: "item { id }" }
+    addProjectV2ItemById: { field: "addProjectV2ItemById", input: "AddProjectV2ItemByIdInput", title: "\u52A0\u8FDB Project", selection: "item { id }" },
+    // jarvis-mac specs/20261104-225545-project-delete-derive-repos-ai-crash P-6：只在用户在 Jarvis 里确认之后发。
+    deleteProjectV2Item: { field: "deleteProjectV2Item", input: "DeleteProjectV2ItemInput", title: "\u79FB\u51FA Project", selection: "deletedItemId" },
+    deleteIssue: { field: "deleteIssue", input: "DeleteIssueInput", title: "\u5220\u9664 Issue" }
   };
   var mutations = Object.fromEntries(
     Object.entries(specs).map(([name, spec]) => [name, { name, title: spec.title, document: mutationDocument(spec) }])
@@ -1575,7 +1591,9 @@ ${spec.fragments}` : ""}`;
     "createIterations",
     "createItems",
     "readItemsById",
-    "addItems"
+    "addItems",
+    "removeItems",
+    "deleteIssues"
   ];
   var missingScopeProblem = "token \u7F3A\u5C11 project \u6743\u9650\uFF08\u53EA\u8BFB\u9700 read:project\uFF09";
   async function describe(context) {
@@ -2145,6 +2163,105 @@ ${atRoot.map((line) => `  ${line}`).join("\n")}
     return page;
   }
 
+  // extensions/github-project/src/remove.ts
+  function planRemoveItem(request) {
+    if (!request.projectId) throw new Error("\u7F3A\u5C11 projectId");
+    if (!request.itemId) throw new Error("\u7F3A\u5C11\u8981\u79FB\u51FA\u7684\u6761\u76EE id");
+    return { projectId: request.projectId, itemId: request.itemId };
+  }
+  function planDeleteIssue(request) {
+    if (!request.projectId) throw new Error("\u7F3A\u5C11 projectId");
+    if (!request.itemId) throw new Error("\u7F3A\u5C11\u8981\u5220\u9664\u7684\u6761\u76EE id");
+    const ref = request.contentRef;
+    if (!ref || !ref.repository) throw new Error("\u7F3A\u5C11\u8981\u5220\u9664\u7684 Issue\uFF08contentRef\uFF09");
+    const { owner, name } = splitRepository(ref.repository);
+    const number = ref.number;
+    if (typeof number !== "number" || !Number.isInteger(number) || number < 1) throw new Error("Issue \u7F16\u53F7\u8981\u662F\u4E00\u4E2A\u6B63\u6574\u6570");
+    return { projectId: request.projectId, itemId: request.itemId, repository: ref.repository, owner, name, number };
+  }
+  function onlyNotFound(errors) {
+    if (!errors.length) return false;
+    return errors.every((error) => error.type === "NOT_FOUND" || !error.type && /could not resolve to/i.test(error.message ?? ""));
+  }
+  async function removeItem(request, signal) {
+    const plan = planRemoveItem(request);
+    throwIfCancelled(signal);
+    const remove = mutations.deleteProjectV2Item;
+    try {
+      await mutate(
+        remove.document,
+        { input: { projectId: plan.projectId, itemId: plan.itemId } },
+        remove.title
+      );
+    } catch (error) {
+      if (!(error instanceof GitHubError) || !onlyNotFound(error.errors) || !await itemAlreadyGone(plan)) throw error;
+      jarvis.log.info("\u8981\u79FB\u51FA\u7684\u6761\u76EE\u5DF2\u7ECF\u4E0D\u5728\u8FD9\u4E2A Project \u91CC\uFF0C\u6309\u6210\u529F\u4EA4\u56DE", plan.itemId);
+    }
+    return { itemId: plan.itemId };
+  }
+  async function itemAlreadyGone(plan) {
+    try {
+      const { data } = await query(projectItemPresence, { projectId: plan.projectId, itemId: plan.itemId }, "\u786E\u8BA4\u6761\u76EE\u8FD8\u5728\u4E0D\u5728");
+      if (data.project?.["id"] !== plan.projectId) return false;
+      const item = data.item;
+      if (!item) return true;
+      const owner = item["project"] ?? null;
+      return item["__typename"] === "ProjectV2Item" && typeof owner?.["id"] === "string" && owner["id"] !== plan.projectId;
+    } catch (error) {
+      jarvis.log.warn("\u786E\u8BA4\u6761\u76EE\u8FD8\u5728\u4E0D\u5728\u65F6\u5931\u8D25\uFF0C\u7167\u5E38\u62A5 GitHub \u539F\u6765\u90A3\u53E5", messageOf(error));
+      return false;
+    }
+  }
+  async function resolveTarget(plan) {
+    const { data, errors } = await query(issueToDelete, { owner: plan.owner, name: plan.name, number: plan.number }, "\u8BFB\u8981\u5220\u9664\u7684 Issue");
+    const repository = data.repository;
+    if (!repository) throw new GitHubError(`\u627E\u4E0D\u5230\u4ED3\u5E93 ${plan.repository}\uFF08\u4E0D\u5B58\u5728\uFF0C\u6216 token \u770B\u4E0D\u5230\u5B83\uFF09`, errors);
+    const node = repository["issueOrPullRequest"] ?? null;
+    if (!node) {
+      if (errors.length && !onlyNotFound(errors)) {
+        const first = errors[0];
+        throw new GitHubError(`\u8BFB\u8981\u5220\u9664\u7684 Issue \u5931\u8D25\uFF1A${clamp(first.message || first.type || "GitHub \u8FD4\u56DE\u4E86\u9519\u8BEF", maxLength.summary)}`, errors);
+      }
+      return { kind: "gone" };
+    }
+    if (node["__typename"] === "PullRequest") return { kind: "pullRequest" };
+    const id = node["id"];
+    if (node["__typename"] !== "Issue" || typeof id !== "string" || !id) {
+      throw new GitHubError(`${plan.repository}#${plan.number} \u8BA4\u4E0D\u51FA\u662F Issue \u8FD8\u662F PR\uFF0C\u6CA1\u6709\u5220\u9664`, errors);
+    }
+    return { kind: "issue", id };
+  }
+  async function deleteIssue(request, signal) {
+    const plan = planDeleteIssue(request);
+    throwIfCancelled(signal);
+    const target = await resolveTarget(plan);
+    if (target.kind === "pullRequest") {
+      throw new GitHubError(`${plan.repository}#${plan.number} \u662F Pull Request\uFF1APR \u4E0D\u80FD\u5220\u9664\uFF0C\u53EA\u80FD\u5173\u95ED`, []);
+    }
+    if (target.kind === "gone") {
+      jarvis.log.info("\u8981\u5220\u9664\u7684 Issue \u5DF2\u7ECF\u4E0D\u5B58\u5728\uFF0C\u6309\u6210\u529F\u4EA4\u56DE", `${plan.repository}#${plan.number}`);
+      return { itemId: plan.itemId };
+    }
+    throwIfCancelled(signal);
+    const remove = mutations.deleteIssue;
+    try {
+      await mutate(remove.document, { input: { issueId: target.id } }, remove.title);
+    } catch (error) {
+      if (!(error instanceof GitHubError)) throw error;
+      if (onlyNotFound(error.errors) && (await resolveTarget(plan).catch(() => null))?.kind === "gone") {
+        jarvis.log.info("\u8981\u5220\u9664\u7684 Issue \u521A\u88AB\u5220\u6389\uFF0C\u6309\u6210\u529F\u4EA4\u56DE", `${plan.repository}#${plan.number}`);
+        return { itemId: plan.itemId };
+      }
+      throw withOriginalWords(error, remove.title);
+    }
+    return { itemId: plan.itemId };
+  }
+  function withOriginalWords(error, title) {
+    const scopes = error.errors.find((entry) => entry.type === "INSUFFICIENT_SCOPES");
+    if (!scopes) return error;
+    return new GitHubError(`GitHub \u62D2\u7EDD\u4E86\u300C${title}\u300D\uFF1A${clamp(scopes.message || scopes.type || "INSUFFICIENT_SCOPES", maxLength.summary)}`, error.errors);
+  }
+
   // extensions/github-project/src/engine.ts
   var githubProjectEngine = {
     describe: (context) => describe(context),
@@ -2156,7 +2273,9 @@ ${atRoot.map((line) => `  ${line}`).join("\n")}
     createOption: (request, _context, signal) => createOption(request, signal),
     createIteration: (request, _context, signal) => createIteration(request, signal),
     createItem: (request, _context, signal) => createItem(request, signal),
-    addItem: (request, _context, signal) => addItem(request, signal)
+    addItem: (request, _context, signal) => addItem(request, signal),
+    removeItem: (request, _context, signal) => removeItem(request, signal),
+    deleteIssue: (request, _context, signal) => deleteIssue(request, signal)
   };
 
   // extensions/github-project/src/index.ts

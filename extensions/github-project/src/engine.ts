@@ -9,6 +9,7 @@ import { applyEdit } from "./edit.js";
 import { createField, createIteration, createOption } from "./fields.js";
 import { readItems } from "./items.js";
 import { listProjects, readSchema } from "./projects.js";
+import { deleteIssue, removeItem } from "./remove.js";
 
 /** 引擎实现。宿主的规则（映射、工作流、漂移守卫）都不在这里：引擎只读写 GitHub。 */
 export const githubProjectEngine: ProjectEngine = {
@@ -22,4 +23,6 @@ export const githubProjectEngine: ProjectEngine = {
   createIteration: (request, _context, signal) => createIteration(request, signal),
   createItem: (request, _context, signal) => createItem(request, signal),
   addItem: (request, _context, signal) => addItem(request, signal),
+  removeItem: (request, _context, signal) => removeItem(request, signal),
+  deleteIssue: (request, _context, signal) => deleteIssue(request, signal),
 };

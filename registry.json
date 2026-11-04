@@ -1,9 +1,9 @@
 {
   "registryVersion": 2,
-  "generatedAt": "2026-11-04T15:05:41.491Z",
+  "generatedAt": "2026-11-04T15:12:10.390Z",
   "source": {
     "repository": "https://github.com/fusionseek/jarvis-extensions",
-    "commit": "63e31c9fd4f73ef02ee35049cc77dbdc8ed770ac"
+    "commit": "ac5c1583ba43e7378c9218c8562f1fd898393af8"
   },
   "extensions": [
     {
@@ -54,7 +54,7 @@
         "sha256": "e478366d433f43f6cdef094a39507037e03a5514d9508be895881cd3c48e9508",
         "byteCount": 69393
       },
-      "updatedAt": "2026-11-02T16:17:51+08:00"
+      "updatedAt": "2026-11-04T23:06:36+08:00"
     },
     {
       "manifest": {
@@ -393,7 +393,7 @@
         "sha256": "178312bf34c2b1c2980aa4e53af104bde6ae40e97ba8cc9ab48c0574931b4a7f",
         "byteCount": 43709
       },
-      "updatedAt": "2026-11-02T16:17:51+08:00"
+      "updatedAt": "2026-11-04T23:06:36+08:00"
     },
     {
       "manifest": {
@@ -433,7 +433,7 @@
         "sha256": "3ae39d1f750ea67889636db6581f81f6715de488d0d66c60e827e41f3dc18f29",
         "byteCount": 65944
       },
-      "updatedAt": "2026-11-02T16:17:51+08:00"
+      "updatedAt": "2026-11-04T23:06:36+08:00"
     },
     {
       "manifest": {
@@ -1713,13 +1713,13 @@
         "sha256": "3c5f9dcf14dba3a4de8a5540fb9d1cb2a237a4840c45cf3e6dd39ed56ccc11b6",
         "byteCount": 58506
       },
-      "updatedAt": "2026-11-02T16:17:51+08:00"
+      "updatedAt": "2026-11-04T23:06:36+08:00"
     },
     {
       "manifest": {
         "manifestVersion": 2,
         "id": "github-project",
-        "version": "1.3.5",
+        "version": "1.4.0",
         "name": "GitHub 项目",
         "symbol": "tablecells",
         "description": "给 Jarvis「项目」接上 GitHub Projects v2：读 Project 的字段、条目、迭代与 Issue 的父子 / 依赖关系，把你在需求、迭代、缺陷页上的修改写回 GitHub。页面与规则由 Jarvis 画，它只负责读写数据。",
@@ -1737,7 +1737,7 @@
           },
           {
             "id": "git.hosting.write",
-            "reason": "把你在「项目」里的修改写回 Project 与 Issue"
+            "reason": "把你在「项目」里的修改写回 Project 与 Issue；你确认之后移出条目或删除 Issue"
           }
         ],
         "git": {
@@ -1759,7 +1759,9 @@
             "createProjectV2Field",
             "updateProjectV2Field",
             "createIssue",
-            "addProjectV2ItemById"
+            "addProjectV2ItemById",
+            "deleteProjectV2Item",
+            "deleteIssue"
           ]
         },
         "contributes": {
@@ -1771,7 +1773,7 @@
               "subtitle": "读写 GitHub Projects v2：字段、条目、迭代、Issue Type 与 Issue 的父子 / 依赖关系",
               "notes": [
                 "token 要有 read:project 才能读、project 才能写回；在 设置 · Git · GitHub 里更新",
-                "只执行 Jarvis 校验过的修改；不删字段、不删条目、不删选项",
+                "只执行 Jarvis 校验过的修改；移出条目、删除 Issue 只在你确认之后；从不删字段、不删选项",
                 "Issue Type 只在组织仓库里有；用户仓库里改类型会被 GitHub 拒绝",
                 "增量同步按天过滤、往前多读一天；每页 100 条；「刷新本视图」按 id 读回眼前这一页（一次 100 条）",
                 "加选项、加迭代都原样保留已有的 id（含已结束的迭代），映射与条目上的值不受影响",
@@ -1791,8 +1793,8 @@
       "path": "extensions/github-project",
       "bundle": {
         "path": "extensions/github-project/dist/extension.js",
-        "sha256": "ec3a31e6d15c210c66a7521283f2c5b2dd54aec4c84eac5487877462b919c7ad",
-        "byteCount": 97554
+        "sha256": "8d85dc2b0c2efe7553c3efa87e5dc69c149e0374b6dd362d867be2644f7967c1",
+        "byteCount": 104329
       },
       "updatedAt": "2026-11-02T16:17:51+08:00"
     },
@@ -1935,7 +1937,7 @@
         "sha256": "3a4349012aeaf640155fbe1419c73da6778b110ef5da76e73eaa7305eadd9c7c",
         "byteCount": 129735
       },
-      "updatedAt": "2026-11-02T16:17:51+08:00"
+      "updatedAt": "2026-11-04T23:06:36+08:00"
     },
     {
       "manifest": {
@@ -2106,7 +2108,7 @@
         "sha256": "b1b6e83b8344382dd3ae4c830d313fec6652a318e88f657966fcaf3dd959afa3",
         "byteCount": 102917
       },
-      "updatedAt": "2026-11-02T16:17:51+08:00"
+      "updatedAt": "2026-11-04T23:06:36+08:00"
     },
     {
       "manifest": {
@@ -2160,7 +2162,7 @@
         "sha256": "d6e710b8b22ffa954cbb7000da5e3e993f68462bb5ea8d6831881300be4cdd0d",
         "byteCount": 46965
       },
-      "updatedAt": "2026-11-02T16:17:51+08:00"
+      "updatedAt": "2026-11-04T23:06:36+08:00"
     },
     {
       "manifest": {
@@ -2337,7 +2339,7 @@
         "sha256": "a24f96e74875a6a72485e16d1bcb1b6e8ab1e4149fcb83741b7af0b277812c70",
         "byteCount": 83655
       },
-      "updatedAt": "2026-11-02T16:17:51+08:00"
+      "updatedAt": "2026-11-04T23:06:36+08:00"
     },
     {
       "manifest": {
@@ -2516,7 +2518,7 @@
         "sha256": "bfe1a1c98efc0f05ceb3b475e9d6bc7730cc63ed4585a364eec960635020b708",
         "byteCount": 67374
       },
-      "updatedAt": "2026-11-02T16:17:51+08:00"
+      "updatedAt": "2026-11-04T23:06:36+08:00"
     },
     {
       "manifest": {
@@ -2640,7 +2642,7 @@
         "sha256": "a438d58e62d12158a00e73b1f6a0da736f9a22705d461f3a01a433bf6a0eba2a",
         "byteCount": 63784
       },
-      "updatedAt": "2026-11-02T16:17:51+08:00"
+      "updatedAt": "2026-11-04T23:06:36+08:00"
     },
     {
       "manifest": {
@@ -3000,7 +3002,7 @@
         "sha256": "8d198c23cc744f3cd389fae68d30c4742d35b42b4f89732cad0328d742c16cb7",
         "byteCount": 348307
       },
-      "updatedAt": "2026-11-02T16:17:51+08:00"
+      "updatedAt": "2026-11-04T23:06:36+08:00"
     },
     {
       "manifest": {
@@ -3092,7 +3094,7 @@
         "sha256": "bb078e4521d3bff466078a05df697b3ea44c8fae9a8c6dfc819cdd1b5fee0f87",
         "byteCount": 48772
       },
-      "updatedAt": "2026-11-02T16:17:51+08:00"
+      "updatedAt": "2026-11-04T23:06:36+08:00"
     },
     {
       "manifest": {
@@ -3163,7 +3165,7 @@
         "sha256": "d199b9a0024e7af17b8cf47d79fb37acb708d148309b08ff5b6f071ac9b70cc1",
         "byteCount": 46960
       },
-      "updatedAt": "2026-11-02T16:17:51+08:00"
+      "updatedAt": "2026-11-04T23:06:36+08:00"
     },
     {
       "manifest": {
@@ -3402,7 +3404,7 @@
         "sha256": "41f797b53231231488019b529d8454bcfd3efa685039f7ff5e70b068fb56b542",
         "byteCount": 94001
       },
-      "updatedAt": "2026-11-02T16:17:51+08:00"
+      "updatedAt": "2026-11-04T23:06:36+08:00"
     }
   ]
 }

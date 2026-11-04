@@ -207,6 +207,24 @@ export const issueId = `query IssueId($owner: String!, $name: String!, $number: 
   repository(owner: $owner, name: $name) { issue(number: $number) { id title url state } }
 }`;
 
+/**
+ * 要删的那一条：仓库与编号认出的是 Issue 还是 PR，Issue 时取节点 id（`deleteIssue` 删除之前，
+ * jarvis-mac `specs/20261104-225545-project-delete-derive-repos-ai-crash` P-6）。
+ * 用 `issueOrPullRequest` 而不是 `issue`：后者对 PR 也读到 null，会把「这是 PR」误认成「早被删了」。
+ */
+export const issueToDelete = `query IssueToDelete($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { issueOrPullRequest(number: $number) { __typename ... on Issue { id } } }
+}`;
+
+/**
+ * Project 与条目此刻还在不在（`removeItem` 被 GitHub 以 NOT_FOUND 拒绝之后，jarvis-mac `specs/20261104-225545-project-delete-derive-repos-ai-crash` P-6）：
+ * Project 认得出、条目认不出（或已经不在这个 Project）= 早被移走了，按成功；Project 都认不出时是另一回事（权限、换了 token），照常报错。
+ */
+export const projectItemPresence = `query ProjectItemPresence($projectId: ID!, $itemId: ID!) {
+  project: node(id: $projectId) { __typename id }
+  item: node(id: $itemId) { __typename ... on ProjectV2Item { project { id } } }
+}`;
+
 /** 读一个字段的当前结构（`createOption` / `createIteration` 要原样带回已有选项 / 迭代）。 */
 export const readField = `query ReadField($id: ID!) {
   node(id: $id) {
@@ -218,7 +236,7 @@ ${fieldConfigFragment}`;
 
 // ---------------------------------------------------------------------------
 // 变更：每份一个顶层字段，名字与 manifest `git.mutations` 逐字对应。默认只取 clientMutationId、结果另读；
-// 后面要用到结果的那几份（建字段、建 Issue、加进 Project）带自己的选择集。
+// 后面要用到结果的那几份（建字段、建 Issue、加进 Project、移出 Project）带自己的选择集。
 // ---------------------------------------------------------------------------
 
 /** 一种变更：GraphQL 顶层字段名 + 输入类型。 */
@@ -271,6 +289,9 @@ const specs = {
   },
   createIssue: { field: "createIssue", input: "CreateIssueInput", title: "建 Issue", selection: "issue { id number url }" },
   addProjectV2ItemById: { field: "addProjectV2ItemById", input: "AddProjectV2ItemByIdInput", title: "加进 Project", selection: "item { id }" },
+  // jarvis-mac specs/20261104-225545-project-delete-derive-repos-ai-crash P-6：只在用户在 Jarvis 里确认之后发。
+  deleteProjectV2Item: { field: "deleteProjectV2Item", input: "DeleteProjectV2ItemInput", title: "移出 Project", selection: "deletedItemId" },
+  deleteIssue: { field: "deleteIssue", input: "DeleteIssueInput", title: "删除 Issue" },
 } satisfies Record<string, MutationSpec>;
 
 /** 代码里会发的变更名。manifest `git.mutations` 必须与它逐字相同（测试钉住）。 */

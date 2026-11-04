@@ -41,6 +41,7 @@ export async function loadSource() {
         'export { sinceFilter, planPage, fullScanPrefix } from "./src/items.ts";',
         'export { createFieldInput, iterationConfiguration, existingOptions, existingIterations, createIterationInput } from "./src/fields.ts";',
         'export { planCreateItem, minimalItem } from "./src/create.ts";',
+        'export { planRemoveItem, planDeleteIssue, onlyNotFound } from "./src/remove.ts";',
         'export { describeErrors } from "./src/graphql.ts";',
       ].join("\n"),
       resolveDir: extensionRoot,
