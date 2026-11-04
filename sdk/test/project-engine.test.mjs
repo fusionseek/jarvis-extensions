@@ -27,6 +27,8 @@ let cancelled = false;
 let releaseItems;
 let createItemRequest;
 let addItemRequest;
+let removeItemRequest;
+let deleteIssueRequest;
 
 defineExtension({
   services: {
@@ -87,6 +89,16 @@ defineExtension({
           },
         };
       },
+      // jarvis-mac specs/20261104-225545-project-delete-derive-repos-ai-crash P-6：移出 Project / 永久删除 Issue，都交回条目 id。
+      removeItem: async (request) => {
+        removeItemRequest = request;
+        return { itemId: request.itemId };
+      },
+      deleteIssue: async (request) => {
+        deleteIssueRequest = request;
+        if (request.contentRef.number === 403) throw new Error("Viewer does not have permission to delete issues");
+        return { itemId: request.itemId };
+      },
     },
   },
 });
@@ -131,6 +143,16 @@ test("各方法的入参来自 params.request", async () => {
   assert.deepEqual(addItemRequest, addRequest, "addItem 按 params.request 分派");
   assert.equal(added.result.value.item.id, "PVTI_added");
   assert.equal(added.result.value.item.content.number, 117);
+  const removeRequest = { projectId: "PVT_1", itemId: "PVTI_1" };
+  const removed = await call("removeItem", removeRequest);
+  assert.deepEqual(removeItemRequest, removeRequest, "removeItem 按 params.request 分派");
+  assert.deepEqual(removed.result, { ok: true, value: { itemId: "PVTI_1" } });
+  const deleteRequest = { projectId: "PVT_1", itemId: "PVTI_2", contentRef: { repository: "fusionseek/jarvis-mac", number: 117 } };
+  const deleted = await call("deleteIssue", deleteRequest);
+  assert.deepEqual(deleteIssueRequest, deleteRequest, "deleteIssue 按 params.request 分派，contentRef 原样转交");
+  assert.deepEqual(deleted.result, { ok: true, value: { itemId: "PVTI_2" } });
+  const denied = await call("deleteIssue", { ...deleteRequest, contentRef: { repository: "fusionseek/jarvis-mac", number: 403 } });
+  assert.deepEqual(denied.result.error, { code: "host.failure", message: "Viewer does not have permission to delete issues" }, "权限原话原样交回，由宿主改写");
 });
 
 test("抛出的 JarvisError 原样交回，别的错误变成 host.failure；没实现的方法是 capability.unknown", async () => {

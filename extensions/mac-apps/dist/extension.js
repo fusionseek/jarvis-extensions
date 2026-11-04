@@ -1,4 +1,4 @@
-// jarvis-extension bundle · mac-apps@1.0.6 · sdk 2.15.0 · 由 scripts/build-extension.mjs 生成，请勿手改
+// jarvis-extension bundle · mac-apps@1.0.7 · sdk 2.15.0 · 由 scripts/build-extension.mjs 生成，请勿手改
 "use strict";
 (() => {
   // sdk/src/capabilities.ts
@@ -353,6 +353,12 @@
               case "addItem":
                 if (!engine.addItem) break;
                 return engine.addItem(request, context, signal);
+              case "removeItem":
+                if (!engine.removeItem) break;
+                return engine.removeItem(request, context, signal);
+              case "deleteIssue":
+                if (!engine.deleteIssue) break;
+                return engine.deleteIssue(request, context, signal);
             }
             break;
           }

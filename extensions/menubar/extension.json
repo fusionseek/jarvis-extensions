@@ -1,7 +1,7 @@
 {
   "manifestVersion": 2,
   "id": "menubar",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "name": "菜单栏管理",
   "symbol": "menubar.rectangle",
   "description": "把用不着的菜单栏图标收起来：点一下「‹」、点菜单栏空白处、悬停或在上面滚动就露出来，指针离开一会儿自己收回；也可以不动菜单栏，在「‹」下面弹一条副栏，点副栏里的图标就替你点开它。被刘海挡住的放进副栏。菜单栏没变时 Jarvis 不去读它，空闲不占 CPU。",

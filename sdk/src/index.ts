@@ -447,6 +447,12 @@ class Runtime {
             case "addItem":
               if (!engine.addItem) break;
               return engine.addItem(request as Parameters<NonNullable<ProjectEngine["addItem"]>>[0], context, signal);
+            case "removeItem":
+              if (!engine.removeItem) break;
+              return engine.removeItem(request as Parameters<NonNullable<ProjectEngine["removeItem"]>>[0], context, signal);
+            case "deleteIssue":
+              if (!engine.deleteIssue) break;
+              return engine.deleteIssue(request as Parameters<NonNullable<ProjectEngine["deleteIssue"]>>[0], context, signal);
           }
           break;
         }

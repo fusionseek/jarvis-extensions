@@ -133,6 +133,8 @@ export const projectEngineContractVersion = 1 as const;
  * - `createItems`（SDK 2.3）：能在仓库里建一条 Issue 并加进 Project（`createItem`）。没声明时宿主的「新建」置灰、提示更新扩展；
  * - `readItemsById`（SDK 2.6）：`readItems` 认 `itemIds`，只读回这几条。没声明时宿主「刷新本视图」不发 `itemIds`，只做一次增量读。
  * - `addItems`（jarvis-mac `specs/20261028-191224-git-push-error-proxy-dashboard-issue-links` I-1）：能把仓库里已有的一条 Issue 加进 Project（`addItem`）。没声明时宿主的「加入 Project」置灰、提示更新扩展。
+ * - `removeItems`（jarvis-mac `specs/20261104-225545-project-delete-derive-repos-ai-crash` P-6）：能把一条移出 Project（`removeItem`），Issue 留在仓库里、草稿移除即删除。没声明时宿主的「从 Project 移除」置灰、提示更新扩展。
+ * - `deleteIssues`（jarvis-mac `specs/20261104-225545-project-delete-derive-repos-ai-crash` P-6）：能在托管服务上永久删除一条 Issue（`deleteIssue`）。没声明时宿主的「删除 Issue」置灰、提示更新扩展。
  */
 export type ProjectEngineFeature =
   | "nativeHierarchy"
@@ -143,7 +145,9 @@ export type ProjectEngineFeature =
   | "createIterations"
   | "createItems"
   | "readItemsById"
-  | "addItems";
+  | "addItems"
+  | "removeItems"
+  | "deleteIssues";
 
 /** `describe` 的返回：契约版本、此刻能不能用、托管服务、可选能力。要快（宿主给 15 秒）。 */
 export interface ProjectEngineDescription {
@@ -417,6 +421,29 @@ export interface ProjectAddItemRequest {
 }
 
 /**
+ * `removeItem` 的入参（jarvis-mac `specs/20261104-225545-project-delete-derive-repos-ai-crash` P-6）：把 `itemId` 这一条移出 `projectId` 这个 Project。
+ * Issue / PR 留在它的仓库里；草稿只存在于 Project 里，移除即删除。已经不在 Project 里时按成功交回（幂等，同 `addItem`）。
+ */
+export interface ProjectRemoveItemRequest {
+  projectId: string;
+  /** Project 条目 id。 */
+  itemId: string;
+}
+
+/**
+ * `deleteIssue` 的入参（jarvis-mac `specs/20261104-225545-project-delete-derive-repos-ai-crash` P-6）：在托管服务上**永久删除** `contentRef` 指的那条 Issue，`itemId` 那一行随之从 Project 里消失。
+ * 宿主只在用户确认之后发。`contentRef` 指向 PR 时引擎拒绝（PR 不能删除）；Issue 已经不存在时按成功交回（幂等）。
+ * 权限不足时把托管服务的原话放进抛出的错误——宿主把它改写成一句人话，原话附在后面。
+ */
+export interface ProjectDeleteIssueRequest {
+  projectId: string;
+  /** Project 条目 id（交回时原样带回）。 */
+  itemId: string;
+  /** 要删的那条 Issue。 */
+  contentRef: ProjectItemRef;
+}
+
+/**
  * 线缆上 `params.request` 的全集（`$defs.projectEngineRequest`）：每个方法只用到其中几项。
  * SDK 不替你检查哪几项该在——宿主按 schema 发，引擎按自己方法的入参读。
  */
@@ -429,7 +456,9 @@ export type ProjectEngineRequest = ProjectListRequest &
       ProjectCreateOptionRequest &
       ProjectCreateIterationRequest &
       ProjectCreateItemRequest &
-      ProjectAddItemRequest
+      ProjectAddItemRequest &
+      ProjectRemoveItemRequest &
+      ProjectDeleteIssueRequest
   >;
 
 /** `listProjects` 的返回（≤ 200 个）。 */
@@ -468,6 +497,15 @@ export interface ProjectCreatedItem {
 }
 
 /**
+ * `removeItem` / `deleteIssue` 的返回（jarvis-mac `specs/20261104-225545-project-delete-derive-repos-ai-crash` P-6，`$defs.projectEngineRemovedItem`）：移走 / 删掉的那一条的条目 id，
+ * 与请求的 `itemId` 相同。宿主据此把它从列表与镜像里去掉；没成就抛错，不交回这个。
+ */
+export interface ProjectRemovedItem {
+  /** 条目 id（1–200 字）。 */
+  itemId: string;
+}
+
+/**
  * 项目引擎（`project.engine`）：Jarvis「项目」（需求 / 迭代 / 缺陷的表格与甘特）的数据来源。
  * 界面、映射配置、工作流、漂移守卫都在宿主；引擎只读写托管服务，通常经 `jarvis.git.hosting.*`。
  *
@@ -502,10 +540,20 @@ export interface ProjectEngine {
    * 交回的条目与 `createItem` 同一个形状、必须已经在 Project 里；不写字段。
    */
   addItem?(request: ProjectAddItemRequest, context: ServiceContext, signal: CancelSignal): Promise<ProjectCreatedItem>;
+  /**
+   * 把一条移出 Project（jarvis-mac `specs/20261104-225545-project-delete-derive-repos-ai-crash` P-6；声明了 `removeItems` 才会被调）。Issue 留在仓库里，草稿移除即删除；
+   * 已经不在时照常交回（幂等）。宿主只在用户确认之后发。
+   */
+  removeItem?(request: ProjectRemoveItemRequest, context: ServiceContext, signal: CancelSignal): Promise<ProjectRemovedItem>;
+  /**
+   * 在托管服务上永久删除一条 Issue（jarvis-mac `specs/20261104-225545-project-delete-derive-repos-ai-crash` P-6；声明了 `deleteIssues` 才会被调）。PR 拒绝；已经不存在时照常交回（幂等）；
+   * 权限不足时抛错并带上托管服务的原话。宿主只在用户确认之后发。
+   */
+  deleteIssue?(request: ProjectDeleteIssueRequest, context: ServiceContext, signal: CancelSignal): Promise<ProjectRemovedItem>;
 }
 
 /** 项目引擎的方法名（线缆上 `service` 事件的 `method`）。 */
-export type ProjectEngineMethod = "describe" | "listProjects" | "readSchema" | "readItems" | "applyEdit" | "createField" | "createOption" | "createIteration" | "createItem" | "addItem";
+export type ProjectEngineMethod = "describe" | "listProjects" | "readSchema" | "readItems" | "applyEdit" | "createField" | "createOption" | "createIteration" | "createItem" | "addItem" | "removeItem" | "deleteIssue";
 
 /** 清理引擎的方法名（线缆上 `service` 事件的 `method`）。 */
 export type JunkCleanMethod = "status" | "run" | "action";

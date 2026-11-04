@@ -353,6 +353,12 @@
               case "addItem":
                 if (!engine.addItem) break;
                 return engine.addItem(request, context, signal);
+              case "removeItem":
+                if (!engine.removeItem) break;
+                return engine.removeItem(request, context, signal);
+              case "deleteIssue":
+                if (!engine.deleteIssue) break;
+                return engine.deleteIssue(request, context, signal);
             }
             break;
           }

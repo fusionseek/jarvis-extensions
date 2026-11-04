@@ -1,4 +1,4 @@
-// jarvis-extension bundle · code-highlight@1.0.4 · sdk 2.15.0 · 由 scripts/build-extension.mjs 生成，请勿手改
+// jarvis-extension bundle · code-highlight@1.0.5 · sdk 2.15.0 · 由 scripts/build-extension.mjs 生成，请勿手改
 "use strict";
 (() => {
   // sdk/src/capabilities.ts
@@ -353,6 +353,12 @@
               case "addItem":
                 if (!engine2.addItem) break;
                 return engine2.addItem(request, context, signal);
+              case "removeItem":
+                if (!engine2.removeItem) break;
+                return engine2.removeItem(request, context, signal);
+              case "deleteIssue":
+                if (!engine2.deleteIssue) break;
+                return engine2.deleteIssue(request, context, signal);
             }
             break;
           }

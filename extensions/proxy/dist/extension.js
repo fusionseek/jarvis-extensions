@@ -1,4 +1,4 @@
-// jarvis-extension bundle · proxy@1.0.3 · sdk 2.15.0 · 由 scripts/build-extension.mjs 生成，请勿手改
+// jarvis-extension bundle · proxy@1.0.4 · sdk 2.15.0 · 由 scripts/build-extension.mjs 生成，请勿手改
 "use strict";
 (() => {
   // sdk/src/capabilities.ts
@@ -369,6 +369,12 @@
               case "addItem":
                 if (!engine.addItem) break;
                 return engine.addItem(request, context, signal);
+              case "removeItem":
+                if (!engine.removeItem) break;
+                return engine.removeItem(request, context, signal);
+              case "deleteIssue":
+                if (!engine.deleteIssue) break;
+                return engine.deleteIssue(request, context, signal);
             }
             break;
           }

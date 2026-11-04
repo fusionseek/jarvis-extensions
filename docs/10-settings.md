@@ -232,6 +232,8 @@ Issue Type / 子 Issue / blocked by 的读写）全在引擎扩展里。先例�
 | `createIteration`（SDK 2.2） | `projectId`、`fieldId`、`name`、`startDate`（`YYYY-MM-DD`）、`iterationDurationDays` | `{ field }`（已有迭代——含已结束的——的 id 不变） | 45 秒 |
 | `createItem`（SDK 2.3） | `projectId`、`repository`、`title`、`body?` | `{ item }`：建好、已加进 Project 的那一条 | 45 秒 |
 | `addItem`（jarvis-mac `specs/20261028-191224-git-push-error-proxy-dashboard-issue-links` I-1） | `projectId`、`repository`、`number` | `{ item }`：把仓库里已有的那条 Issue 加进 Project 之后读回的那一条（已经在里面时交回原条目，幂等）；不写字段 | 45 秒 |
+| `removeItem`（jarvis-mac `specs/20261104-225545-project-delete-derive-repos-ai-crash` P-6） | `projectId`、`itemId` | `{ itemId }`：移出 Project 的那一条（与请求的 `itemId` 相同）。Issue 留在仓库里；草稿移除即删除；已经不在时按成功（幂等） | 45 秒 |
+| `deleteIssue`（jarvis-mac `specs/20261104-225545-project-delete-derive-repos-ai-crash` P-6） | `projectId`、`itemId`、`contentRef`（`{ repository, number }`） | `{ itemId }`：在托管服务上永久删掉 `contentRef` 那条 Issue，Project 里那一行随之消失。PR 拒绝；Issue 已经不存在时按成功（幂等） | 45 秒 |
 
 | 契约规则 | 值 | 为什么 |
 | --- | --- | --- |
@@ -243,8 +245,9 @@ Issue Type / 子 Issue / blocked by 的读写）全在引擎扩展里。先例�
 | 迭代按 id 认 | 条目上的迭代值记的是迭代 id | GitHub 的迭代配置是整组替换：`createIteration` 只写进行中的会把已结束的迭代连同条目上的值一起删掉 |
 | 编辑只执行 | `applyEdit` 的每一步宿主都按工作流、必填与漂移守卫校验过 | 引擎再判断一遍只会与宿主分歧 |
 | 失败 | 抛错；`message` 原样显示在发起处 | 用户要知道是哪一步、被谁拒了 |
+| 删除 | `removeItem` / `deleteIssue` 宿主只在用户点过页内确认卡片之后发；引擎不再确认、不做权限预检。已经不在的按成功；`deleteIssue` 指向 PR 时拒绝；权限不足时抛错并带上托管服务的原话（宿主改写成一句人话、原话附在后面） | 删除找不回来，确认只能有一处；「已经不在」与「删成了」对用户是同一个结果，报错只会让批量删除在重试时卡住；GitHub 只许仓库管理员删 Issue，谁能删由它判 |
 | 按 id 读 | `itemIds` 里请求了却没交回的，宿主当作「已移出 Project」从列表与镜像里去掉；所以读失败（权限、限流、超时）必须抛错，不能交回一个空页 | 「刷新本视图」只重读眼前这几条：全量翻页要十几次请求，按 id 一次 100 条 |
-| 可选能力 | `describe.features` ⊆ `nativeHierarchy`、`nativeDependencies`、`issueTypes`、`createFields`、`draftIssues`、`createIterations`（SDK 2.2）、`createItems`（SDK 2.3）、`readItemsById`（SDK 2.6）、`addItems`（jarvis-mac `specs/20261028-191224-git-push-error-proxy-dashboard-issue-links` I-1）；`contractVersion` 当前是 1 | 没声明的那一项，宿主把对应入口置灰并说明；契约只追加不改名 |
+| 可选能力 | `describe.features` ⊆ `nativeHierarchy`、`nativeDependencies`、`issueTypes`、`createFields`、`draftIssues`、`createIterations`（SDK 2.2）、`createItems`（SDK 2.3）、`readItemsById`（SDK 2.6）、`addItems`（jarvis-mac `specs/20261028-191224-git-push-error-proxy-dashboard-issue-links` I-1）、`removeItems` / `deleteIssues`（jarvis-mac `specs/20261104-225545-project-delete-derive-repos-ai-crash` P-6）；`contractVersion` 当前是 1 | 没声明的那一项，宿主把对应入口置灰并说明；契约只追加不改名 |
 
 参考实现：[`extensions/github-project`](../extensions/github-project)（GitHub Projects v2）。
 
