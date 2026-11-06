@@ -1,4 +1,4 @@
-// jarvis-extension bundle · github-project@1.4.0 · sdk 2.15.0 · 由 scripts/build-extension.mjs 生成，请勿手改
+// jarvis-extension bundle · github-project@1.4.0 · sdk 2.16.0 · 由 scripts/build-extension.mjs 生成，请勿手改
 "use strict";
 (() => {
   // sdk/src/capabilities.ts
@@ -111,7 +111,7 @@
   var projectEngineContractVersion = 1;
 
   // sdk/src/index.ts
-  var sdkVersion = "2.15.0";
+  var sdkVersion = "2.16.0";
   var Cancellation = class {
     constructor() {
       this.listeners = [];
@@ -701,6 +701,13 @@
           runtime.forget(token);
           throw error;
         });
+      },
+      // SDK 2.16：挪到另一颗的左边 / 右边（jarvis-mac `specs/20261106-092550-menubar-arrange-from-toolbox` A-1）。
+      move: (id, target) => {
+        const params = { id };
+        if (typeof target.before === "string") params.before = target.before;
+        if (typeof target.after === "string") params.after = target.after;
+        return call.menuBarExtras("move", params);
       }
     },
     screens: {

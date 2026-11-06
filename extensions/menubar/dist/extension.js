@@ -1,4 +1,4 @@
-// jarvis-extension bundle · menubar@1.1.1 · sdk 2.15.0 · 由 scripts/build-extension.mjs 生成，请勿手改
+// jarvis-extension bundle · menubar@1.2.0 · sdk 2.16.0 · 由 scripts/build-extension.mjs 生成，请勿手改
 "use strict";
 (() => {
   // sdk/src/capabilities.ts
@@ -107,8 +107,26 @@
     chart: make("chart")
   };
 
+  // sdk/src/layout.ts
+  var layout = {
+    /** 侧栏导航（只许做根）。 */
+    sidebar: (props) => ({ kind: "sidebar", ...props }),
+    /** 自适应网格。 */
+    grid: (props) => ({ kind: "grid", ...props }),
+    /** 表格。 */
+    table: (props) => ({ kind: "table", ...props }),
+    /** 堆叠柱。 */
+    bars: (props) => ({ kind: "bars", ...props }),
+    /** 宿主画的偏好控件。 */
+    preference: (props) => ({ kind: "preference", ...props }),
+    /** 窗口一页的页头（jarvis-mac `specs/20261029-082059-proxy-window-desktop-layout` D-2，宿主 ≥ 3.3.1）。 */
+    header: (props) => ({ kind: "header", ...props }),
+    /** 分道拖排（SDK 2.16，jarvis-mac `specs/20261106-092550-menubar-arrange-from-toolbox` A-2，宿主 ≥ 3.3.7）。 */
+    lanes: (props) => ({ kind: "lanes", ...props })
+  };
+
   // sdk/src/index.ts
-  var sdkVersion = "2.15.0";
+  var sdkVersion = "2.16.0";
   var Cancellation = class {
     constructor() {
       this.listeners = [];
@@ -698,6 +716,13 @@
           runtime.forget(token);
           throw error;
         });
+      },
+      // SDK 2.16：挪到另一颗的左边 / 右边（jarvis-mac `specs/20261106-092550-menubar-arrange-from-toolbox` A-1）。
+      move: (id, target) => {
+        const params = { id };
+        if (typeof target.before === "string") params.before = target.before;
+        if (typeof target.after === "string") params.after = target.after;
+        return call.menuBarExtras("move", params);
       }
     },
     screens: {
@@ -927,21 +952,21 @@
   function classify(items, screens) {
     const hiddenDivider = items.find((item) => item.mine === HIDDEN);
     const alwaysDivider = items.find((item) => item.mine === ALWAYS);
-    const layout = { shown: [], hidden: [], always: [], notched: [], hasDivider: hiddenDivider !== void 0, collapsed: false };
-    layout.collapsed = hiddenDivider !== void 0 && hiddenDivider.frame.width > 1e3;
+    const layout2 = { shown: [], hidden: [], always: [], notched: [], hasDivider: hiddenDivider !== void 0, collapsed: false };
+    layout2.collapsed = hiddenDivider !== void 0 && hiddenDivider.frame.width > 1e3;
     for (const item of items) {
       if (item.mine) continue;
       const center = item.frame.x + item.frame.width / 2;
       if (alwaysDivider && center < alwaysDivider.frame.x) {
-        layout.always.push(item);
+        layout2.always.push(item);
       } else if (hiddenDivider && center < hiddenDivider.frame.x) {
-        layout.hidden.push(item);
+        layout2.hidden.push(item);
       } else {
-        layout.shown.push(item);
-        if (isBehindNotch(item, screens)) layout.notched.push(item);
+        layout2.shown.push(item);
+        if (isBehindNotch(item, screens)) layout2.notched.push(item);
       }
     }
-    return layout;
+    return layout2;
   }
   function isBehindNotch(item, screens) {
     if (item.onScreen || item.screen === null) return false;
@@ -959,11 +984,11 @@
     return item.frame.width > 0 && screens.some((screen) => center >= screen.frame.x && center < screen.frame.x + screen.frame.width);
   }
   function barItems(items, screens, scope) {
-    const layout = classify(items, screens);
+    const layout2 = classify(items, screens);
     const picked = /* @__PURE__ */ new Set();
     const add = (list) => list.forEach((item) => picked.add(item.id));
-    if (scope === "all") add(layout.always);
-    if (scope !== "obscured") add(layout.hidden);
+    if (scope === "all") add(layout2.always);
+    if (scope !== "obscured") add(layout2.hidden);
     add(items.filter((item) => !item.mine && isObscured(item, screens)));
     return items.filter((item) => picked.has(item.id));
   }
@@ -975,11 +1000,70 @@
   var REVEAL_TIMEOUT_MS = 1200;
   var SETTLE_MS = 300;
   function captureTargets(items, screens) {
-    const layout = classify(items, screens);
-    return [...layout.always, ...layout.hidden].filter((item) => item.onScreen).map((item) => item.id).slice(0, 40);
+    const layout2 = classify(items, screens);
+    return [...layout2.always, ...layout2.hidden].filter((item) => item.onScreen).map((item) => item.id).slice(0, 40);
   }
   function displayName(item) {
     return item.ownerName || item.title || item.id;
+  }
+  function laneItems(layout2, lane) {
+    return lane === "always" ? layout2.always : lane === "hidden" ? layout2.hidden : layout2.shown;
+  }
+  function arrangement(items, screens, move) {
+    const moving = items.find((item) => item.id === move.key);
+    if (!moving || moving.mine || !moving.movable) return null;
+    if (move.lane !== "shown" && move.lane !== "hidden" && move.lane !== "always") return null;
+    const layout2 = classify(items, screens);
+    const hiddenDivider = items.find((item) => item.mine === HIDDEN);
+    const alwaysDivider = items.find((item) => item.mine === ALWAYS);
+    const others = laneItems(layout2, move.lane).filter((item) => item.id !== moving.id);
+    const index = Math.max(0, Math.min(others.length, Math.floor(move.index)));
+    let target;
+    if (index < others.length) {
+      target = { before: others[index].id };
+    } else if (move.lane === "shown") {
+      const pinned = others.find((item) => !item.movable);
+      const last = others[others.length - 1];
+      target = pinned ? { before: pinned.id } : last ? { after: last.id } : hiddenDivider ? { after: hiddenDivider.id } : null;
+    } else {
+      const divider = move.lane === "hidden" ? hiddenDivider : alwaysDivider;
+      target = divider ? { before: divider.id } : null;
+    }
+    if (!target) return null;
+    const at = items.indexOf(moving);
+    if ("before" in target && items[at + 1]?.id === target.before) return null;
+    if ("after" in target && items[at - 1]?.id === target.after) return null;
+    return { id: moving.id, target };
+  }
+  function revealFor(items, screens, plan) {
+    const layout2 = classify(items, screens);
+    const anchor = "before" in plan.target ? plan.target.before : plan.target.after;
+    const ids = [plan.id, anchor];
+    const touches = (list, mine) => ids.some((id) => list.some((item) => item.id === id) || items.find((item) => item.id === id)?.mine === mine);
+    if (touches(layout2.always, ALWAYS)) return "all";
+    if (touches(layout2.hidden, HIDDEN)) return "hidden";
+    return null;
+  }
+  function isReachable(item, screens) {
+    return item.onScreen && isWithinScreens(item, screens) && !isBehindNotch(item, screens);
+  }
+  function arrangeProblem(problem) {
+    if (problem === "unverified") return "\u632A\u4E86\u4E00\u4E0B\uFF0C\u4F46\u5B83\u6CA1\u843D\u5230\u90A3\u513F\uFF1A\u83DC\u5355\u680F\u53EF\u80FD\u592A\u6324\uFF0C\u6216\u8005\u90A3\u4E2A\u5E94\u7528\u4E0D\u8BA9\u632A";
+    if (problem === "unreachable") return "\u5B83\u6B64\u523B\u770B\u4E0D\u89C1\uFF08\u88AB\u5218\u6D77\u6321\u4F4F\u6216\u6324\u51FA\u4E86\u5C4F\u5E55\uFF09\uFF0C\u632A\u4E0D\u5230\uFF1A\u5148\u628A\u522B\u7684\u51E0\u9897\u632A\u53BB\u9690\u85CF\u6BB5\uFF0C\u817E\u51FA\u5730\u65B9\u518D\u8BD5";
+    switch (problem.code) {
+      case "cancelled":
+        return "\u632A\u7684\u65F6\u5019\u9F20\u6807\u52A8\u4E86\u4E00\u4E0B\uFF0C\u5DF2\u7ECF\u505C\u4E0B\u3001\u653E\u56DE\u539F\u5904";
+      case "rate.limited":
+        return problem.detail === "busy" ? "\u6B63\u5728\u632A\u53E6\u4E00\u9897\uFF0C\u7B49\u5B83\u632A\u5B8C\u518D\u8BD5" : "\u632A\u5F97\u592A\u9891\u7E41\u4E86\uFF0C\u7B49\u4E00\u5206\u949F\u518D\u8BD5";
+      case "target.unavailable":
+        return problem.detail === "missing" ? "\u8FD9\u9897\u56FE\u6807\u5DF2\u7ECF\u4E0D\u5728\u83DC\u5355\u680F\u4E0A\u4E86" : "\u5B83\u6B64\u523B\u770B\u4E0D\u89C1\uFF08\u88AB\u5218\u6D77\u6321\u4F4F\u6216\u6324\u51FA\u4E86\u5C4F\u5E55\uFF09\uFF0C\u632A\u4E0D\u5230\uFF1A\u5148\u628A\u522B\u7684\u51E0\u9897\u632A\u53BB\u9690\u85CF\u6BB5\uFF0C\u817E\u51FA\u5730\u65B9\u518D\u8BD5";
+      case "permission.unavailable":
+        return "Jarvis \u8FD8\u6CA1\u6709\u8F85\u52A9\u529F\u80FD\u6743\u9650\uFF0C\u632A\u4E0D\u4E86\uFF1A\u7CFB\u7EDF\u8BBE\u7F6E \u203A \u9690\u79C1\u4E0E\u5B89\u5168\u6027 \u203A \u8F85\u52A9\u529F\u80FD";
+      case "permission.denied":
+        return "\u8FD8\u6CA1\u5141\u8BB8\u300C\u66FF\u4F60\u70B9\u5F00\u3001\u632A\u52A8\u83DC\u5355\u680F\u4E0A\u7684\u56FE\u6807\u300D";
+      default:
+        return "\u6CA1\u632A\u6210\uFF0C\u518D\u8BD5\u4E00\u6B21";
+    }
   }
 
   // extensions/menubar/src/bar.ts
@@ -1139,9 +1223,9 @@
       let items = await jarvis.menuBarExtras.list();
       let target = items.find((item) => item.id === id);
       if (!target) return;
-      const layout = classify(items, screens);
-      const inAlways = layout.always.some((item) => item.id === id);
-      const inHidden = layout.hidden.some((item) => item.id === id);
+      const layout2 = classify(items, screens);
+      const inAlways = layout2.always.some((item) => item.id === id);
+      const inHidden = layout2.hidden.some((item) => item.id === id);
       if (inAlways && !this.state.alwaysRevealed || inHidden && !this.state.expanded) {
         this.transient = !this.state.expanded;
         await this.apply({ expanded: true, alwaysRevealed: this.state.alwaysRevealed || inAlways });
@@ -1157,6 +1241,26 @@
         return this.finishTransient();
       }
       void this.captureHidden(items);
+    }
+    /**
+     * 工具箱页里拖了一颗（静默命令 `arrange`，1.2）：挪之前把要用到的段临时露出来（`hidden` / `all`），挪完（`done`）退回原来的样子。
+     * 挪本身在页面那边做（`menuBarExtras.move` 的结果要画在页面上）；收放的状态在这里，所以露 / 收经这条命令。
+     * 宿主只给「把一颗挪到另一颗旁边」，「先露出来、挪、再收回」是这里与页面拼的（jarvis-mac `specs/20261106-092550-menubar-arrange-from-toolbox` A-3）。
+     * @param argument `hidden` / `all` / `done`。
+     */
+    async arrange(argument) {
+      if (argument === "done") {
+        const restore = this.arrangeRestore;
+        this.arrangeRestore = void 0;
+        if (restore && (restore.expanded !== this.state.expanded || restore.alwaysRevealed !== this.state.alwaysRevealed)) await this.apply(restore);
+        return;
+      }
+      const all = argument === "all" && this.settings.alwaysHidden;
+      const next = { expanded: true, alwaysRevealed: this.state.alwaysRevealed || all };
+      if (next.expanded === this.state.expanded && next.alwaysRevealed === this.state.alwaysRevealed) return;
+      this.arrangeRestore ?? (this.arrangeRestore = this.state);
+      this.transient = !this.state.expanded;
+      await this.apply(next);
     }
     /**
      * 菜单里点了一项（控制项与两枚边界的菜单）。
@@ -1373,6 +1477,8 @@
       this.screens = [];
       /** 截到的图（1.1）：打开这一页时截一次；露着的当场截，藏着的是最近一次露着时的。 */
       this.images = /* @__PURE__ */ new Map();
+      /** 正在挪一颗（1.2）：挪完之前不接下一次。 */
+      this.arranging = false;
     }
     /**
      * 页面出现了。
@@ -1401,6 +1507,7 @@
     }
     /** 页面不在了：退订（订阅留着，宿主就会每 10 s 看一眼窗口列表）。 */
     deactivate() {
+      this.notice = void 0;
       this.stopObserving?.();
       this.stopObserving = void 0;
     }
@@ -1417,7 +1524,7 @@
       try {
         const [items, screens] = await Promise.all([jarvis.menuBarExtras.list(), jarvis.screens.list()]);
         this.screens = screens;
-        this.status = { kind: "ready", layout: classify(items, this.screens) };
+        this.status = { kind: "ready", layout: classify(items, this.screens), items };
       } catch (error) {
         const code = error.code;
         if (code === "permission.unavailable") this.status = { kind: "noAccessibility" };
@@ -1430,30 +1537,75 @@
       await jarvis.commands.run("toggle");
       setTimeout(() => void this.refresh(), 400);
     }
+    /**
+     * 拖完一颗（`lanes` 的 `onMove`，1.2）：算出挪到谁旁边；要用到藏着的段就先请后台露出来、等它们进屏幕；挪；再请后台收回去。
+     * 挪不成时页面顶上一句话，图标留在原处（下一棵树就是原来的样子）。
+     * @param move 那一次挪动。
+     */
+    async arrange(move) {
+      if (this.arranging) return;
+      if (!this.granted.includes("menuBarExtras.control")) {
+        const result = await jarvis.permissions.request(["menuBarExtras.control"]);
+        this.granted = result.granted;
+        if (!this.granted.includes("menuBarExtras.control")) {
+          this.notice = arrangeProblem({ code: "permission.denied" });
+          return jarvis.ui.update();
+        }
+      }
+      this.arranging = true;
+      let revealed = false;
+      try {
+        const items = await jarvis.menuBarExtras.list();
+        const plan = arrangement(items, this.screens, move);
+        if (!plan) return;
+        const reveal = revealFor(items, this.screens, plan);
+        if (reveal) {
+          revealed = true;
+          await jarvis.commands.run("arrange", reveal);
+        }
+        const anchor = "before" in plan.target ? plan.target.before : plan.target.after;
+        if (!await this.waitUntilReachable([plan.id, anchor])) {
+          this.notice = arrangeProblem("unreachable");
+          return;
+        }
+        const result = await jarvis.menuBarExtras.move(plan.id, plan.target);
+        this.notice = result.moved ? void 0 : arrangeProblem("unverified");
+      } catch (error) {
+        const shape = error;
+        this.notice = arrangeProblem({ code: shape.code, detail: shape.detail });
+      } finally {
+        if (revealed) await jarvis.commands.run("arrange", "done").catch(() => void 0);
+        this.arranging = false;
+        await this.refresh();
+        jarvis.ui.update();
+      }
+    }
+    /** 露出来之后等这几颗都挪进看得见的地方（不在刘海下、不在屏外）。 */
+    async waitUntilReachable(ids) {
+      const deadline = Date.now() + REVEAL_TIMEOUT_MS;
+      for (; ; ) {
+        const items = await jarvis.menuBarExtras.list();
+        const found = ids.map((id) => items.find((item) => item.id === id));
+        if (found.every((item) => item !== void 0 && isReachable(item, this.screens))) return true;
+        if (found.some((item) => item === void 0) || Date.now() >= deadline) return false;
+        await new Promise((resolve) => setTimeout(resolve, REVEAL_POLL_MS));
+      }
+    }
     /** 再问一次授权（只在按钮回调里调）。 */
     async requestAccess() {
       const result = await jarvis.permissions.request(["menuBarExtras.read", "menuBar.pointer", "menuBarExtras.capture", "menuBarExtras.control"]);
       await this.activate({ granted: result.granted });
     }
   };
-  function rows(items, keyPrefix, subtitle, image) {
-    return items.map(
-      (item) => ui.row({
-        key: `${keyPrefix}:${item.id}`,
-        symbol: "app.dashed",
-        image: image(item),
-        title: displayName(item),
-        subtitle: subtitle(item),
-        accessory: "none"
-      })
-    );
-  }
-  function section(key, title, items, empty, subtitle, image) {
-    return ui.section({
-      key,
-      title,
-      trailing: `${items.length} \u9897`,
-      children: items.length > 0 ? rows(items, key, subtitle, image) : [ui.text({ key: `${key}:empty`, style: "footnote", text: empty })]
+  function chip(item, lane, image) {
+    return ui.chip({
+      key: item.id,
+      lane,
+      title: displayName(item),
+      image: image(item),
+      symbol: "app.dashed",
+      disabled: !item.movable,
+      help: item.movable ? item.title || void 0 : "\u7CFB\u7EDF\u9489\u6B7B\u5728\u6700\u53F3\uFF0C\u632A\u4E0D\u52A8"
     });
   }
   function renderPage(session) {
@@ -1480,43 +1632,64 @@
       case "failed":
         return ui.empty({ key: "failed", symbol: "exclamationmark.triangle", title: "\u6CA1\u8BFB\u51FA\u6765", hint: status.message });
       case "ready":
-        return ready(session, status.layout);
+        return ready(session, status.layout, status.items);
     }
   }
-  function ready(session, layout) {
+  function ready(session, layout2, items) {
     const image = (item) => session.image(item);
-    const hiddenCount = layout.hidden.length + layout.always.length;
+    const hiddenCount = layout2.hidden.length + layout2.always.length;
+    const hasAlways = items.some((item) => item.mine === ALWAYS);
     const children = [
       ui.row({
         key: "state",
-        symbol: layout.collapsed ? "chevron.left" : "chevron.right",
-        title: layout.collapsed ? `\u5DF2\u6536\u8D77 ${hiddenCount} \u9897` : "\u9690\u85CF\u7684\u56FE\u6807\u6B63\u9732\u7740",
-        subtitle: layout.hasDivider ? "\u70B9\u83DC\u5355\u680F\u4E0A\u7684\u300C\u2039\u300D\u4E5F\u4E00\u6837" : "\u83DC\u5355\u680F\u4E0A\u8FD8\u6CA1\u6709\u5206\u9694\u7AD6\u7EBF\uFF1A\u6253\u5F00\u300C\u5728\u83DC\u5355\u680F\u663E\u793A\u300D",
+        symbol: layout2.collapsed ? "chevron.left" : "chevron.right",
+        title: layout2.collapsed ? `\u5DF2\u6536\u8D77 ${hiddenCount} \u9897` : "\u9690\u85CF\u7684\u56FE\u6807\u6B63\u9732\u7740",
+        subtitle: layout2.hasDivider ? "\u70B9\u83DC\u5355\u680F\u4E0A\u7684\u300C\u2039\u300D\u4E5F\u4E00\u6837" : "\u83DC\u5355\u680F\u4E0A\u8FD8\u6CA1\u6709\u5206\u9694\u7AD6\u7EBF\uFF1A\u6253\u5F00\u300C\u5728\u83DC\u5355\u680F\u663E\u793A\u300D",
         actions: [{
           id: "toggle",
-          title: layout.collapsed ? "\u663E\u793A" : "\u6536\u8D77",
-          symbol: layout.collapsed ? "eye" : "eye.slash",
-          help: layout.collapsed ? "\u663E\u793A\u9690\u85CF\u7684\u56FE\u6807" : "\u6536\u8D77",
+          title: layout2.collapsed ? "\u663E\u793A" : "\u6536\u8D77",
+          symbol: layout2.collapsed ? "eye" : "eye.slash",
+          help: layout2.collapsed ? "\u663E\u793A\u9690\u85CF\u7684\u56FE\u6807" : "\u6536\u8D77",
           onPress: () => void session.toggle()
         }],
         accessory: "none"
       })
     ];
-    if (layout.notched.length > 0) {
-      children.push(section("notch", "\u88AB\u5218\u6D77\u6321\u4F4F", layout.notched, "", () => "\u5728\u663E\u793A\u6BB5\u91CC\uFF0C\u4F46\u843D\u5728\u5218\u6D77\u4E0B\u9762\u770B\u4E0D\u89C1\uFF1A\u62D6\u5230\u7AD6\u7EBF\u5DE6\u8FB9\u6536\u8D77\uFF0C\u6216\u8005\u5C11\u653E\u51E0\u9897", image));
+    if (session.notice) {
+      children.push(ui.note({ key: "notice", tint: "alert", body: session.notice }));
     }
+    const lanes = [
+      { key: "shown", title: "\u663E\u793A", empty: "\u7AD6\u7EBF\u53F3\u8FB9\u7684\u56FE\u6807\u4E00\u76F4\u663E\u793A" },
+      { key: "hidden", title: "\u9690\u85CF", empty: "\u62D6\u5230\u8FD9\u91CC\uFF0C\u6536\u8D77\u65F6\u5B83\u5C31\u85CF\u8D77\u6765" }
+    ];
+    if (hasAlways) lanes.push({ key: "always", title: "\u6C38\u8FDC\u9690\u85CF", empty: "\u62D6\u5230\u8FD9\u91CC\uFF0C\u53EA\u6709 \u2325 \u70B9\u300C\u2039\u300D\u65F6\u624D\u51FA\u6765" });
     children.push(
-      section("shown", "\u663E\u793A", layout.shown.filter((item) => !layout.notched.includes(item)), "\u7AD6\u7EBF\u53F3\u8FB9\u7684\u56FE\u6807\u4E00\u76F4\u663E\u793A", (item) => item.title || void 0, image),
-      section("hidden", "\u9690\u85CF", layout.hidden, "\u6309\u4F4F \u2318 \u628A\u56FE\u6807\u62D6\u5230\u7AD6\u7EBF\u5DE6\u8FB9\uFF0C\u6536\u8D77\u65F6\u5B83\u5C31\u85CF\u8D77\u6765", (item) => item.title || void 0, image)
+      layout.lanes({
+        key: "lanes",
+        label: "\u83DC\u5355\u680F\u7684\u5206\u6BB5",
+        lanes,
+        onMove: (move) => void session.arrange(move),
+        children: [
+          ...layout2.shown.map((item) => chip(item, "shown", image)),
+          ...layout2.hidden.map((item) => chip(item, "hidden", image)),
+          ...hasAlways ? layout2.always.map((item) => chip(item, "always", image)) : []
+        ]
+      })
     );
-    if (layout.always.length > 0) {
-      children.push(section("always", "\u6C38\u8FDC\u9690\u85CF", layout.always, "", (item) => item.title || "\u2325 \u70B9\u300C\u2039\u300D\u65F6\u624D\u51FA\u6765", image));
+    if (layout2.notched.length > 0) {
+      children.push(
+        ui.text({
+          key: "notch",
+          style: "footnote",
+          text: `${layout2.notched.map(displayName).join("\u3001")} \u5728\u663E\u793A\u6BB5\u91CC\uFF0C\u4F46\u843D\u5728\u5218\u6D77\u4E0B\u9762\u770B\u4E0D\u89C1\uFF1A\u62D6\u5230\u300C\u9690\u85CF\u300D\u6536\u8D77\uFF0C\u6216\u8005\u5C11\u653E\u51E0\u9897\u3002`
+        })
+      );
     }
     children.push(
       ui.text({
         key: "how",
         style: "footnote",
-        text: "\u5206\u6BB5\u9760\u4E24\u6761\u7AD6\u7EBF\uFF1A\u6309\u4F4F \u2318 \u62D6\u52A8\u56FE\u6807\u8D8A\u8FC7\u7AD6\u7EBF\u5C31\u6362\u4E86\u6BB5\u3002\u6700\u5DE6\u8FB9\u90A3\u6761\u662F\u300C\u6C38\u8FDC\u9690\u85CF\u300D\uFF0C\u53EA\u6709 \u2325 \u70B9\u300C\u2039\u300D\u624D\u9732\u51FA\u6765\u3002\u83DC\u5355\u680F\u6CA1\u53D8\u65F6 Jarvis \u4E0D\u8BFB\u5B83\uFF0C\u7A7A\u95F2\u4E0D\u5360 CPU\u3002"
+        text: "\u628A\u56FE\u6807\u62D6\u5230\u53E6\u4E00\u6BB5\u6216\u540C\u4E00\u6BB5\u91CC\u7684\u53E6\u4E00\u4E2A\u4F4D\u7F6E\uFF0CJarvis \u5C31\u66FF\u4F60\u5728\u83DC\u5355\u680F\u91CC\u632A\u8FC7\u53BB\uFF08\u632A\u7684\u90A3\u4E00\u4E0B\u6307\u9488\u4F1A\u95EA\u4E00\u4E0B\uFF09\uFF1B\u4E5F\u53EF\u4EE5\u7167\u65E7\u6309\u4F4F \u2318 \u5728\u83DC\u5355\u680F\u91CC\u62D6\u3002\u6700\u5DE6\u8FB9\u90A3\u6761\u7AD6\u7EBF\u662F\u300C\u6C38\u8FDC\u9690\u85CF\u300D\uFF0C\u53EA\u6709 \u2325 \u70B9\u300C\u2039\u300D\u624D\u9732\u51FA\u6765\u3002"
       })
     );
     return ui.scroll({ key: "page", children: [ui.stack({ key: "content", children })] });
@@ -1541,7 +1714,8 @@
     commands: {
       toggle: () => controller.toggle(),
       bar: (context) => bar.open(context),
-      "reveal-item": (context) => controller.revealItem(context.argument ?? "", context.granted)
+      "reveal-item": (context) => controller.revealItem(context.argument ?? "", context.granted),
+      arrange: (context) => controller.arrange(context.argument ?? "")
     },
     menuBar: {
       start: (context) => controller.start(context.preferences, context.granted),

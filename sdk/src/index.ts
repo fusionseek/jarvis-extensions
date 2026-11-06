@@ -69,12 +69,14 @@ export type {
   MenuBarExtra,
   MenuBarExtraCapture,
   MenuBarExtrasChange,
+  MenuBarExtrasMoveResult,
   MenuBarExtrasPressResult,
   MenuBarHeader,
   MenuBarItem,
   MenuBarModel,
   MenuBarMenuState,
   MenuBarModifier,
+  MenuBarMoveTarget,
   MenuBarPointerEvent,
   MenuBarSeparator,
   MenuBarSubmenu,
@@ -100,7 +102,7 @@ export type {
 export { bridgeProtocolVersion } from "./bridge.js";
 
 /** SDK 版本。主版本必须与宿主运行时一致。 */
-export const sdkVersion = "2.15.0";
+export const sdkVersion = "2.16.0";
 
 /** 一面的实现：工具箱页面、原地弹窗或窗口标签。 */
 export interface PageDefinition {
@@ -834,6 +836,13 @@ export const jarvis: Jarvis = {
         runtime.forget(token);
         throw error;
       });
+    },
+    // SDK 2.16：挪到另一颗的左边 / 右边（jarvis-mac `specs/20261106-092550-menubar-arrange-from-toolbox` A-1）。
+    move: (id, target) => {
+      const params: Record<string, string> = { id };
+      if (typeof target.before === "string") params.before = target.before;
+      if (typeof target.after === "string") params.after = target.after;
+      return call.menuBarExtras("move", params);
     },
   },
   screens: {

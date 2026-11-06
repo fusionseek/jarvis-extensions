@@ -1,9 +1,9 @@
 {
   "registryVersion": 2,
-  "generatedAt": "2026-11-12T10:26:22.967Z",
+  "generatedAt": "2026-11-12T10:27:43.944Z",
   "source": {
     "repository": "https://github.com/fusionseek/jarvis-extensions",
-    "commit": "fd8ce12500464a625586cbd14d50a6d4701a5d52"
+    "commit": "ebc46ff558b942de4582b3001e70c7cf5323d7be"
   },
   "extensions": [
     {
@@ -51,8 +51,8 @@
       "path": "extensions/android-apps",
       "bundle": {
         "path": "extensions/android-apps/dist/extension.js",
-        "sha256": "e478366d433f43f6cdef094a39507037e03a5514d9508be895881cd3c48e9508",
-        "byteCount": 69393
+        "sha256": "a0f5bc06762eca77ab0ec58510090fd661c28f5d79086ddf5bade0aeed96a663",
+        "byteCount": 69797
       },
       "updatedAt": "2026-11-04T23:06:36+08:00"
     },
@@ -390,8 +390,8 @@
       "path": "extensions/code-format",
       "bundle": {
         "path": "extensions/code-format/dist/extension.js",
-        "sha256": "178312bf34c2b1c2980aa4e53af104bde6ae40e97ba8cc9ab48c0574931b4a7f",
-        "byteCount": 43709
+        "sha256": "c8c6ceb352a0d7e41486cdc771a2ee91b039a5ba06337d8861c16146c11329be",
+        "byteCount": 44113
       },
       "updatedAt": "2026-11-04T23:06:36+08:00"
     },
@@ -430,8 +430,8 @@
       "path": "extensions/code-highlight",
       "bundle": {
         "path": "extensions/code-highlight/dist/extension.js",
-        "sha256": "3ae39d1f750ea67889636db6581f81f6715de488d0d66c60e827e41f3dc18f29",
-        "byteCount": 65944
+        "sha256": "5ed677d18f22b73d70aa64150635637d3d88edd4c5a0aa10d7ffc244a2c8f0f6",
+        "byteCount": 66348
       },
       "updatedAt": "2026-11-04T23:06:36+08:00"
     },
@@ -1710,8 +1710,8 @@
       "path": "extensions/file-convert",
       "bundle": {
         "path": "extensions/file-convert/dist/extension.js",
-        "sha256": "3c5f9dcf14dba3a4de8a5540fb9d1cb2a237a4840c45cf3e6dd39ed56ccc11b6",
-        "byteCount": 58506
+        "sha256": "2dfff4317aca274e066c250dfdcaaf0f59b5f71e2260d0133c0b9eac9a9eb6c4",
+        "byteCount": 58910
       },
       "updatedAt": "2026-11-04T23:06:36+08:00"
     },
@@ -1793,8 +1793,8 @@
       "path": "extensions/github-project",
       "bundle": {
         "path": "extensions/github-project/dist/extension.js",
-        "sha256": "8d85dc2b0c2efe7553c3efa87e5dc69c149e0374b6dd362d867be2644f7967c1",
-        "byteCount": 104329
+        "sha256": "10407ba308f77f10cedd92e13a18e222dd65686274409c56e1b642f24929da0a",
+        "byteCount": 104733
       },
       "updatedAt": "2026-11-04T23:13:07+08:00"
     },
@@ -1934,8 +1934,8 @@
       "path": "extensions/http-status",
       "bundle": {
         "path": "extensions/http-status/dist/extension.js",
-        "sha256": "3a4349012aeaf640155fbe1419c73da6778b110ef5da76e73eaa7305eadd9c7c",
-        "byteCount": 129735
+        "sha256": "559cbd6d84013c5bde84a5d7dcec7421f1fd91a6058646f6fce396c0e694279b",
+        "byteCount": 130139
       },
       "updatedAt": "2026-11-04T23:06:36+08:00"
     },
@@ -2105,8 +2105,8 @@
       "path": "extensions/input-source",
       "bundle": {
         "path": "extensions/input-source/dist/extension.js",
-        "sha256": "b1b6e83b8344382dd3ae4c830d313fec6652a318e88f657966fcaf3dd959afa3",
-        "byteCount": 102917
+        "sha256": "56472e4b8eebb50865db3cafad59cc5b901408b97f93af899e4cf24ed77a39bf",
+        "byteCount": 103504
       },
       "updatedAt": "2026-11-04T23:06:36+08:00"
     },
@@ -2159,8 +2159,8 @@
       "path": "extensions/mac-apps",
       "bundle": {
         "path": "extensions/mac-apps/dist/extension.js",
-        "sha256": "d6e710b8b22ffa954cbb7000da5e3e993f68462bb5ea8d6831881300be4cdd0d",
-        "byteCount": 46965
+        "sha256": "f5136e3f09f2f8eb8a7311beb81bb16fd5654890252dfeaffc80bccdff930135",
+        "byteCount": 47369
       },
       "updatedAt": "2026-11-04T23:06:36+08:00"
     },
@@ -2336,8 +2336,8 @@
       "path": "extensions/media-info",
       "bundle": {
         "path": "extensions/media-info/dist/extension.js",
-        "sha256": "a24f96e74875a6a72485e16d1bcb1b6e8ab1e4149fcb83741b7af0b277812c70",
-        "byteCount": 83655
+        "sha256": "c1bf4b80019a04d194cb1bf1c1a7059e31fe0b6d65cb36bcf9c57573621c0ecd",
+        "byteCount": 84059
       },
       "updatedAt": "2026-11-04T23:06:36+08:00"
     },
@@ -2345,17 +2345,17 @@
       "manifest": {
         "manifestVersion": 2,
         "id": "menubar",
-        "version": "1.1.1",
+        "version": "1.2.0",
         "name": "菜单栏管理",
         "symbol": "menubar.rectangle",
-        "description": "把用不着的菜单栏图标收起来：点一下「‹」、点菜单栏空白处、悬停或在上面滚动就露出来，指针离开一会儿自己收回；也可以不动菜单栏，在「‹」下面弹一条副栏，点副栏里的图标就替你点开它。被刘海挡住的放进副栏。菜单栏没变时 Jarvis 不去读它，空闲不占 CPU。",
+        "description": "把用不着的菜单栏图标收起来：点一下「‹」、点菜单栏空白处、悬停或在上面滚动就露出来，指针离开一会儿自己收回；也可以不动菜单栏，在「‹」下面弹一条副栏，点副栏里的图标就替你点开它。被刘海挡住的放进副栏。在工具箱页里把图标拖到另一段，就替你在菜单栏里挪过去。菜单栏没变时 Jarvis 不去读它，空闲不占 CPU。",
         "author": {
           "name": "fusionseek",
           "github": "fusionseek"
         },
         "main": "dist/extension.js",
-        "sdk": "^2.12.0",
-        "minimumJarvisVersion": "3.3.1",
+        "sdk": "^2.16.0",
+        "minimumJarvisVersion": "3.3.7",
         "capabilities": [
           {
             "id": "menuBar.pointer",
@@ -2371,7 +2371,7 @@
           },
           {
             "id": "menuBarExtras.control",
-            "reason": "点副栏里的一颗时，先把它露出来再替你点开；菜单关上就收回"
+            "reason": "点副栏里的一颗时，先把它露出来再替你点开；在工具箱页里拖一颗时，替你在菜单栏里把它挪过去"
           }
         ],
         "contributes": {
@@ -2441,6 +2441,12 @@
               "id": "reveal-item",
               "title": "点开图标",
               "description": "露出一颗藏起来的图标并点开它（副栏里点一颗时用）",
+              "presentation": "silent"
+            },
+            {
+              "id": "arrange",
+              "title": "为挪图标露出分段",
+              "description": "在工具箱页里拖一颗图标时，临时露出要用到的段，挪完收回（工具箱页自己调）",
               "presentation": "silent"
             }
           ],
@@ -2515,8 +2521,8 @@
       "path": "extensions/menubar",
       "bundle": {
         "path": "extensions/menubar/dist/extension.js",
-        "sha256": "bfe1a1c98efc0f05ceb3b475e9d6bc7730cc63ed4585a364eec960635020b708",
-        "byteCount": 67374
+        "sha256": "222a292a45200be43e08a9e537702793f12508eeedaed9441b050e8e1103b02d",
+        "byteCount": 77207
       },
       "updatedAt": "2026-11-04T23:06:36+08:00"
     },
@@ -2639,8 +2645,8 @@
       "path": "extensions/mole-clean",
       "bundle": {
         "path": "extensions/mole-clean/dist/extension.js",
-        "sha256": "a438d58e62d12158a00e73b1f6a0da736f9a22705d461f3a01a433bf6a0eba2a",
-        "byteCount": 63784
+        "sha256": "3adf80478d643c0ed1cc166978ccdc80884ae4851daf3287032352b0fb2e3207",
+        "byteCount": 64188
       },
       "updatedAt": "2026-11-04T23:06:36+08:00"
     },
@@ -2999,8 +3005,8 @@
       "path": "extensions/proxy",
       "bundle": {
         "path": "extensions/proxy/dist/extension.js",
-        "sha256": "8d198c23cc744f3cd389fae68d30c4742d35b42b4f89732cad0328d742c16cb7",
-        "byteCount": 348307
+        "sha256": "83ebbfd9d4721b4db3de82b9cc27e90184162bac6c2d1018740bcd536b01675a",
+        "byteCount": 348894
       },
       "updatedAt": "2026-11-04T23:06:36+08:00"
     },
@@ -3091,8 +3097,8 @@
       "path": "extensions/send-to-phone",
       "bundle": {
         "path": "extensions/send-to-phone/dist/extension.js",
-        "sha256": "bb078e4521d3bff466078a05df697b3ea44c8fae9a8c6dfc819cdd1b5fee0f87",
-        "byteCount": 48772
+        "sha256": "8e8daaec8094cf5b60459d5f48faaff5148d2cff191e6b255400120f876ad239",
+        "byteCount": 49176
       },
       "updatedAt": "2026-11-04T23:06:36+08:00"
     },
@@ -3162,10 +3168,10 @@
       "path": "extensions/tinypng",
       "bundle": {
         "path": "extensions/tinypng/dist/extension.js",
-        "sha256": "d199b9a0024e7af17b8cf47d79fb37acb708d148309b08ff5b6f071ac9b70cc1",
-        "byteCount": 46960
+        "sha256": "2415b5d08f33af7690914d6bda3d3f57f792e7cd9951cbf0cf13c31c642d173c",
+        "byteCount": 47364
       },
-      "updatedAt": "2026-11-04T23:06:36+08:00"
+      "updatedAt": "2026-11-12T18:27:20+08:00"
     },
     {
       "manifest": {
@@ -3401,8 +3407,8 @@
       "path": "extensions/translation",
       "bundle": {
         "path": "extensions/translation/dist/extension.js",
-        "sha256": "41f797b53231231488019b529d8454bcfd3efa685039f7ff5e70b068fb56b542",
-        "byteCount": 94001
+        "sha256": "cc39683d04260a49ef90dd765b699cecb46f4567bb96995be1485fa85d6b6974",
+        "byteCount": 94405
       },
       "updatedAt": "2026-11-04T23:06:36+08:00"
     }

@@ -228,9 +228,54 @@ export interface ChipNode extends Keyed {
   image?: FileHandle;
   selected?: boolean;
   tint?: Tint;
+  /** 在 `lanes` 里：拖不动，但仍是道里的一格（别的可以落在它前后）。 */
   disabled?: boolean;
   help?: string;
+  /**
+   * 只在 `lanes` 的 children 里用（SDK 2.16）：它在哪条道，必须是那块 `lanes` 某条道的 `key`；这时 chip 的 `key` 必填。
+   * 别处的 chip 不认这个字段。
+   */
+  lane?: string;
   onPress?: Handler;
+}
+
+/** `lanes` 的一条道（SDK 2.16）。 */
+export interface LaneSpec {
+  /** 稳定身份，1–64 字。`on.move` 回传的 `lane` 就是它。 */
+  key: string;
+  /** 道名，1–24 字（同段标题）。 */
+  title: string;
+  /** 这条道空着时画的一句，≤ 80 字。 */
+  empty?: string;
+}
+
+/** `lanes` 拖完回传的一次挪动（SDK 2.16，bridge `$defs.lanesMove`）。 */
+export interface LanesMove {
+  /** 挪的那一颗 chip 的 `key`。 */
+  key: string;
+  /** 落到哪条道。 */
+  lane: string;
+  /** 在那条道里排第几：不算它自己，从 0 起。 */
+  index: number;
+}
+
+/**
+ * 分道拖排（SDK 2.16，jarvis-mac `specs/20261106-092550-menubar-arrange-from-toolbox` A-2，宿主 ≥ 3.3.7）：1–6 条横道，
+ * children 全是带 `lane` 与 `key` 的 `chip`，同一条道里的顺序就是 children 里的先后。chip 可以在道内、道间拖动，键盘 ⌥← / ⌥→ 道内挪、⌥↑ / ⌥↓ 换道，
+ * VoiceOver 有同样的自定义动作。
+ *
+ * **宿主不存顺序**：挪完回传 `onMove`，松手处先乐观地摆着，等你重推的下一棵树来定（下一棵树一律为准，5 s 没来就退回原处）。
+ * 没挪动不回传。
+ */
+export interface LanesNode extends Keyed {
+  kind: "lanes";
+  /** 1–6 条。 */
+  lanes: LaneSpec[];
+  /** 读屏用的名字，≤ 40 字。 */
+  label?: string;
+  onMove: Handler<LanesMove>;
+  /** 只能是 `chip`，每颗带 `lane` 与 `key`，至多 200 颗。 */
+  children: UINode[];
 }
 
 export interface PickerNode extends Keyed {
@@ -599,7 +644,8 @@ export type UINode =
   | TableNode
   | BarsNode
   | PreferenceNode
-  | HeaderNode;
+  | HeaderNode
+  | LanesNode;
 
 export type UINodeKind = UINode["kind"];
 

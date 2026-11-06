@@ -437,6 +437,21 @@ export interface MenuBarExtrasPressResult {
 }
 
 /**
+ * `jarvis.menuBarExtras.move` 挪到哪儿（SDK 2.16，`$defs.menuBarExtrasMoveRequest`）：某一颗的左边（`before`）或右边（`after`），二者恰给一个。
+ * 锚点可以是钉死的系统项（时钟、控制中心），也可以是你自己的状态项。
+ */
+export type MenuBarMoveTarget = { before: string; after?: never } | { after: string; before?: never };
+
+/**
+ * `jarvis.menuBarExtras.move` 的结果（SDK 2.16，`$defs.menuBarExtrasMoveResult`）。
+ * `moved`：挪完读回的位置确实在要求的那一侧；为假时宿主**不会重试**，`frame` 是读回的位置（读不到为 `null`），由你决定怎么办。
+ */
+export interface MenuBarExtrasMoveResult {
+  moved: boolean;
+  frame: ScreenRect | null;
+}
+
+/**
  * 点开之后那个应用的菜单（SDK 2.12，`$defs.menuBarMenuEvent.state`）：`opened` 开了；`closed` 关了；
  * `none` 1.5 s 内没有菜单打开（弹的是窗口、自绘面板，或什么都没弹）。`closed` / `none` 之后不再推。
  */

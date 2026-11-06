@@ -1,17 +1,17 @@
 {
   "manifestVersion": 2,
   "id": "menubar",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "name": "菜单栏管理",
   "symbol": "menubar.rectangle",
-  "description": "把用不着的菜单栏图标收起来：点一下「‹」、点菜单栏空白处、悬停或在上面滚动就露出来，指针离开一会儿自己收回；也可以不动菜单栏，在「‹」下面弹一条副栏，点副栏里的图标就替你点开它。被刘海挡住的放进副栏。菜单栏没变时 Jarvis 不去读它，空闲不占 CPU。",
+  "description": "把用不着的菜单栏图标收起来：点一下「‹」、点菜单栏空白处、悬停或在上面滚动就露出来，指针离开一会儿自己收回；也可以不动菜单栏，在「‹」下面弹一条副栏，点副栏里的图标就替你点开它。被刘海挡住的放进副栏。在工具箱页里把图标拖到另一段，就替你在菜单栏里挪过去。菜单栏没变时 Jarvis 不去读它，空闲不占 CPU。",
   "author": {
     "name": "fusionseek",
     "github": "fusionseek"
   },
   "main": "dist/extension.js",
-  "sdk": "^2.12.0",
-  "minimumJarvisVersion": "3.3.1",
+  "sdk": "^2.16.0",
+  "minimumJarvisVersion": "3.3.7",
   "capabilities": [
     {
       "id": "menuBar.pointer",
@@ -27,7 +27,7 @@
     },
     {
       "id": "menuBarExtras.control",
-      "reason": "点副栏里的一颗时，先把它露出来再替你点开；菜单关上就收回"
+      "reason": "点副栏里的一颗时，先把它露出来再替你点开；在工具箱页里拖一颗时，替你在菜单栏里把它挪过去"
     }
   ],
   "contributes": {
@@ -97,6 +97,12 @@
         "id": "reveal-item",
         "title": "点开图标",
         "description": "露出一颗藏起来的图标并点开它（副栏里点一颗时用）",
+        "presentation": "silent"
+      },
+      {
+        "id": "arrange",
+        "title": "为挪图标露出分段",
+        "description": "在工具箱页里拖一颗图标时，临时露出要用到的段，挪完收回（工具箱页自己调）",
         "presentation": "silent"
       }
     ],

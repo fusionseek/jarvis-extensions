@@ -1,4 +1,4 @@
-// jarvis-extension bundle · proxy@1.0.4 · sdk 2.15.0 · 由 scripts/build-extension.mjs 生成，请勿手改
+// jarvis-extension bundle · proxy@1.0.4 · sdk 2.16.0 · 由 scripts/build-extension.mjs 生成，请勿手改
 "use strict";
 (() => {
   // sdk/src/capabilities.ts
@@ -120,11 +120,13 @@
     /** 宿主画的偏好控件。 */
     preference: (props) => ({ kind: "preference", ...props }),
     /** 窗口一页的页头（jarvis-mac `specs/20261029-082059-proxy-window-desktop-layout` D-2，宿主 ≥ 3.3.1）。 */
-    header: (props) => ({ kind: "header", ...props })
+    header: (props) => ({ kind: "header", ...props }),
+    /** 分道拖排（SDK 2.16，jarvis-mac `specs/20261106-092550-menubar-arrange-from-toolbox` A-2，宿主 ≥ 3.3.7）。 */
+    lanes: (props) => ({ kind: "lanes", ...props })
   };
 
   // sdk/src/index.ts
-  var sdkVersion = "2.15.0";
+  var sdkVersion = "2.16.0";
   var Cancellation = class {
     constructor() {
       this.listeners = [];
@@ -717,6 +719,13 @@
           runtime.forget(token);
           throw error;
         });
+      },
+      // SDK 2.16：挪到另一颗的左边 / 右边（jarvis-mac `specs/20261106-092550-menubar-arrange-from-toolbox` A-1）。
+      move: (id, target) => {
+        const params = { id };
+        if (typeof target.before === "string") params.before = target.before;
+        if (typeof target.after === "string") params.after = target.after;
+        return call.menuBarExtras("move", params);
       }
     },
     screens: {

@@ -316,3 +316,123 @@ export function captureTargets(items: MenuBarExtra[], screens: ScreenInfo[]): st
 export function displayName(item: MenuBarExtra): string {
   return item.ownerName || item.title || item.id;
 }
+
+// ---------------------------------------------------------------------------
+// 1.2：在工具箱页里拖图标排菜单栏（jarvis-mac `specs/20261106-092550-menubar-arrange-from-toolbox` A-3 / A-4）。
+// 宿主只给「把一颗挪到另一颗的左边 / 右边」；落到第几个 = 挪到谁旁边、要先露出哪几段，都在这里算。
+
+/** 工具箱页的三条道，从上到下。 */
+export type LaneKey = "shown" | "hidden" | "always";
+
+/** `lanes` 回传的一次挪动。 */
+export interface LaneMove {
+  /** 那一颗的 id（chip 的 key）。 */
+  key: string;
+  lane: string;
+  /** 在那条道里排第几：不算它自己，从 0 起。 */
+  index: number;
+}
+
+/** 一次挪动交给 `menuBarExtras.move` 的样子。 */
+export interface Arrangement {
+  id: string;
+  target: { before: string } | { after: string };
+}
+
+/**
+ * 一条道里有哪几颗（从左到右）。
+ * @param layout 分好的菜单栏。
+ * @param lane 道。
+ * @returns 那几颗。
+ */
+export function laneItems(layout: Layout, lane: LaneKey): MenuBarExtra[] {
+  return lane === "always" ? layout.always : lane === "hidden" ? layout.hidden : layout.shown;
+}
+
+/**
+ * 落到第几个 = 挪到谁旁边（A-4）。没挪动（还是原来那个位置）、认不出那一颗、它钉死在原处、要用的那条竖线不在时为 `null`。
+ * @param items `list()`（从左到右）。
+ * @param screens 屏幕。
+ * @param move 那一次挪动。
+ * @returns 挪法。
+ */
+export function arrangement(items: MenuBarExtra[], screens: ScreenInfo[], move: LaneMove): Arrangement | null {
+  const moving = items.find((item) => item.id === move.key);
+  if (!moving || moving.mine || !moving.movable) return null;
+  if (move.lane !== "shown" && move.lane !== "hidden" && move.lane !== "always") return null;
+  const layout = classify(items, screens);
+  const hiddenDivider = items.find((item) => item.mine === HIDDEN);
+  const alwaysDivider = items.find((item) => item.mine === ALWAYS);
+  const others = laneItems(layout, move.lane).filter((item) => item.id !== moving.id);
+  const index = Math.max(0, Math.min(others.length, Math.floor(move.index)));
+  let target: Arrangement["target"] | null;
+  if (index < others.length) {
+    target = { before: others[index]!.id };
+  } else if (move.lane === "shown") {
+    // 时钟、控制中心钉死在最右，它们右边放不了别的：「末尾」= 第一颗钉死的左边。
+    const pinned = others.find((item) => !item.movable);
+    const last = others[others.length - 1];
+    target = pinned ? { before: pinned.id } : last ? { after: last.id } : hiddenDivider ? { after: hiddenDivider.id } : null;
+  } else {
+    const divider = move.lane === "hidden" ? hiddenDivider : alwaysDivider;
+    target = divider ? { before: divider.id } : null;
+  }
+  if (!target) return null;
+  // 已经在那儿了：不挪（宿主那一下合成拖动要动指针）。
+  const at = items.indexOf(moving);
+  if ("before" in target && items[at + 1]?.id === target.before) return null;
+  if ("after" in target && items[at - 1]?.id === target.after) return null;
+  return { id: moving.id, target };
+}
+
+/**
+ * 挪之前要先露出哪几段：要挪的那一颗与锚点都得看得见（宿主不替你露出来）。全在显示段里时不用露；
+ * 碰到隐藏段（或它那条竖线）露隐藏段；碰到永远隐藏段（或它那条竖线）两段都露。
+ * @param items `list()`。
+ * @param screens 屏幕。
+ * @param plan 挪法。
+ * @returns 要露到哪一档；不用露为 `null`。
+ */
+export function revealFor(items: MenuBarExtra[], screens: ScreenInfo[], plan: Arrangement): "hidden" | "all" | null {
+  const layout = classify(items, screens);
+  const anchor = "before" in plan.target ? plan.target.before : plan.target.after;
+  const ids = [plan.id, anchor];
+  const touches = (list: MenuBarExtra[], mine: string) => ids.some((id) => list.some((item) => item.id === id) || items.find((item) => item.id === id)?.mine === mine);
+  if (touches(layout.always, ALWAYS)) return "all";
+  if (touches(layout.hidden, HIDDEN)) return "hidden";
+  return null;
+}
+
+/**
+ * 此刻挪得了：窗口服务器说它在屏上，而且横向落在某块屏里（刘海下面、被挤出屏幕的都不行——合成拖动点不到它）。
+ * @param item 一颗。
+ * @param screens 屏幕。
+ * @returns 能为 `true`。
+ */
+export function isReachable(item: MenuBarExtra, screens: ScreenInfo[]): boolean {
+  return item.onScreen && isWithinScreens(item, screens) && !isBehindNotch(item, screens);
+}
+
+/**
+ * 挪不成时页面顶上那一句（宿主的错误码 / 读回的结果 → 人话）。
+ * @param problem 错误码与 detail，或 `unverified`（挪了但读回的位置不对）。
+ * @returns 一句话。
+ */
+export function arrangeProblem(problem: { code?: string; detail?: string } | "unverified" | "unreachable"): string {
+  if (problem === "unverified") return "挪了一下，但它没落到那儿：菜单栏可能太挤，或者那个应用不让挪";
+  if (problem === "unreachable") return "它此刻看不见（被刘海挡住或挤出了屏幕），挪不到：先把别的几颗挪去隐藏段，腾出地方再试";
+  switch (problem.code) {
+    case "cancelled":
+      return "挪的时候鼠标动了一下，已经停下、放回原处";
+    case "rate.limited":
+      return problem.detail === "busy" ? "正在挪另一颗，等它挪完再试" : "挪得太频繁了，等一分钟再试";
+    case "target.unavailable":
+      return problem.detail === "missing" ? "这颗图标已经不在菜单栏上了" : "它此刻看不见（被刘海挡住或挤出了屏幕），挪不到：先把别的几颗挪去隐藏段，腾出地方再试";
+    case "permission.unavailable":
+      return "Jarvis 还没有辅助功能权限，挪不了：系统设置 › 隐私与安全性 › 辅助功能";
+    case "permission.denied":
+      return "还没允许「替你点开、挪动菜单栏上的图标」";
+    default:
+      return "没挪成，再试一次";
+  }
+}

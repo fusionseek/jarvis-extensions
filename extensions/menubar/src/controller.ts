@@ -60,6 +60,8 @@ export class Controller {
   private menuOpen = false;
   /** 这一次露出来只是为了点开一颗（副栏模式）：它的菜单一关就收回。 */
   private transient = false;
+  /** 工具箱页为了挪一颗而临时露出之前的样子（1.2）：挪完退回它。 */
+  private arrangeRestore: State | undefined;
   private closeTimer: Timer | undefined;
   private settleTimer: Timer | undefined;
 
@@ -129,6 +131,29 @@ export class Controller {
     }
     // 它们此刻都露着：顺手刷新副栏要用的截图。
     void this.captureHidden(items);
+  }
+
+  /**
+   * 工具箱页里拖了一颗（静默命令 `arrange`，1.2）：挪之前把要用到的段临时露出来（`hidden` / `all`），挪完（`done`）退回原来的样子。
+   * 挪本身在页面那边做（`menuBarExtras.move` 的结果要画在页面上）；收放的状态在这里，所以露 / 收经这条命令。
+   * 宿主只给「把一颗挪到另一颗旁边」，「先露出来、挪、再收回」是这里与页面拼的（jarvis-mac `specs/20261106-092550-menubar-arrange-from-toolbox` A-3）。
+   * @param argument `hidden` / `all` / `done`。
+   */
+  async arrange(argument: string): Promise<void> {
+    if (argument === "done") {
+      const restore = this.arrangeRestore;
+      this.arrangeRestore = undefined;
+      if (restore && (restore.expanded !== this.state.expanded || restore.alwaysRevealed !== this.state.alwaysRevealed)) await this.apply(restore);
+      return;
+    }
+    const all = argument === "all" && this.settings.alwaysHidden;
+    const next: State = { expanded: true, alwaysRevealed: this.state.alwaysRevealed || all };
+    if (next.expanded === this.state.expanded && next.alwaysRevealed === this.state.alwaysRevealed) return;
+    // 记下露出来之前的样子；连着拖几颗时只记第一次的。
+    this.arrangeRestore ??= this.state;
+    // 和「点开藏起来的图标」一样算临时露出：不截图、不弹刘海副栏。
+    this.transient = !this.state.expanded;
+    await this.apply(next);
   }
 
   /**

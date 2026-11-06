@@ -4,10 +4,15 @@
  * 页面跑在前台会话，收放的状态在后台会话：这一页不存状态，从菜单栏上自己那枚边界有多宽读出「此刻收没收着」，
  * 按钮经 `jarvis.commands.run("toggle")` 交给后台。打开这一页时读一次清单、订「有哪些项」的变化，离开就退订。
  */
-import { jarvis, ui, type ActivationContext, type FileHandle, type MenuBarExtra, type ScreenInfo, type UINode, type Unsubscribe } from "@fusionseek/jarvis-extension-sdk";
-import { classify, displayName, type Layout } from "./model.js";
+import { jarvis, layout as layoutNodes, ui, type ActivationContext, type FileHandle, type MenuBarExtra, type ScreenInfo, type UINode, type Unsubscribe } from "@fusionseek/jarvis-extension-sdk";
+import { ALWAYS, REVEAL_POLL_MS, REVEAL_TIMEOUT_MS, arrangeProblem, arrangement, classify, displayName, isReachable, revealFor, type Layout, type LaneMove } from "./model.js";
 
-type Status = { kind: "loading" } | { kind: "denied" } | { kind: "noAccessibility" } | { kind: "ready"; layout: Layout } | { kind: "failed"; message: string };
+type Status =
+  | { kind: "loading" }
+  | { kind: "denied" }
+  | { kind: "noAccessibility" }
+  | { kind: "ready"; layout: Layout; items: MenuBarExtra[] }
+  | { kind: "failed"; message: string };
 
 export class PageSession {
   status: Status = { kind: "loading" };
@@ -17,6 +22,10 @@ export class PageSession {
   private refreshing: Promise<void> | undefined;
   /** 截到的图（1.1）：打开这一页时截一次；露着的当场截，藏着的是最近一次露着时的。 */
   private images = new Map<string, FileHandle>();
+  /** 正在挪一颗（1.2）：挪完之前不接下一次。 */
+  arranging = false;
+  /** 上一次没挪成的那一句（1.2）：下一次挪成了、或离开这一页就清掉。 */
+  notice: string | undefined;
 
   /**
    * 页面出现了。
@@ -49,6 +58,7 @@ export class PageSession {
 
   /** 页面不在了：退订（订阅留着，宿主就会每 10 s 看一眼窗口列表）。 */
   deactivate(): void {
+    this.notice = undefined;
     this.stopObserving?.();
     this.stopObserving = undefined;
   }
@@ -67,7 +77,7 @@ export class PageSession {
     try {
       const [items, screens] = await Promise.all([jarvis.menuBarExtras.list(), jarvis.screens.list()]);
       this.screens = screens;
-      this.status = { kind: "ready", layout: classify(items, this.screens) };
+      this.status = { kind: "ready", layout: classify(items, this.screens), items };
     } catch (error) {
       const code = (error as { code?: string }).code;
       if (code === "permission.unavailable") this.status = { kind: "noAccessibility" };
@@ -82,6 +92,62 @@ export class PageSession {
     setTimeout(() => void this.refresh(), 400);
   }
 
+  /**
+   * 拖完一颗（`lanes` 的 `onMove`，1.2）：算出挪到谁旁边；要用到藏着的段就先请后台露出来、等它们进屏幕；挪；再请后台收回去。
+   * 挪不成时页面顶上一句话，图标留在原处（下一棵树就是原来的样子）。
+   * @param move 那一次挪动。
+   */
+  async arrange(move: LaneMove): Promise<void> {
+    if (this.arranging) return;
+    if (!this.granted.includes("menuBarExtras.control")) {
+      const result = await jarvis.permissions.request(["menuBarExtras.control"]);
+      this.granted = result.granted;
+      if (!this.granted.includes("menuBarExtras.control")) {
+        this.notice = arrangeProblem({ code: "permission.denied" });
+        return jarvis.ui.update();
+      }
+    }
+    this.arranging = true;
+    let revealed = false;
+    try {
+      const items = await jarvis.menuBarExtras.list();
+      const plan = arrangement(items, this.screens, move);
+      if (!plan) return;
+      const reveal = revealFor(items, this.screens, plan);
+      if (reveal) {
+        revealed = true;
+        await jarvis.commands.run("arrange", reveal);
+      }
+      const anchor = "before" in plan.target ? plan.target.before : plan.target.after;
+      if (!(await this.waitUntilReachable([plan.id, anchor]))) {
+        this.notice = arrangeProblem("unreachable");
+        return;
+      }
+      const result = await jarvis.menuBarExtras.move(plan.id, plan.target);
+      this.notice = result.moved ? undefined : arrangeProblem("unverified");
+    } catch (error) {
+      const shape = error as { code?: string; detail?: string };
+      this.notice = arrangeProblem({ code: shape.code, detail: shape.detail });
+    } finally {
+      if (revealed) await jarvis.commands.run("arrange", "done").catch(() => undefined);
+      this.arranging = false;
+      await this.refresh();
+      jarvis.ui.update();
+    }
+  }
+
+  /** 露出来之后等这几颗都挪进看得见的地方（不在刘海下、不在屏外）。 */
+  private async waitUntilReachable(ids: string[]): Promise<boolean> {
+    const deadline = Date.now() + REVEAL_TIMEOUT_MS;
+    for (;;) {
+      const items = await jarvis.menuBarExtras.list();
+      const found = ids.map((id) => items.find((item) => item.id === id));
+      if (found.every((item) => item !== undefined && isReachable(item, this.screens))) return true;
+      if (found.some((item) => item === undefined) || Date.now() >= deadline) return false;
+      await new Promise<void>((resolve) => setTimeout(resolve, REVEAL_POLL_MS));
+    }
+  }
+
   /** 再问一次授权（只在按钮回调里调）。 */
   async requestAccess(): Promise<void> {
     const result = await jarvis.permissions.request(["menuBarExtras.read", "menuBar.pointer", "menuBarExtras.capture", "menuBarExtras.control"]);
@@ -91,32 +157,16 @@ export class PageSession {
 
 type ImageOf = (item: MenuBarExtra) => FileHandle | undefined;
 
-function rows(items: MenuBarExtra[], keyPrefix: string, subtitle: (item: MenuBarExtra) => string | undefined, image: ImageOf): UINode[] {
-  return items.map((item) =>
-    ui.row({
-      key: `${keyPrefix}:${item.id}`,
-      symbol: "app.dashed",
-      image: image(item),
-      title: displayName(item),
-      subtitle: subtitle(item),
-      accessory: "none",
-    }),
-  );
-}
-
-function section(
-  key: string,
-  title: string,
-  items: MenuBarExtra[],
-  empty: string,
-  subtitle: (item: MenuBarExtra) => string | undefined,
-  image: ImageOf,
-): UINode {
-  return ui.section({
-    key,
-    title,
-    trailing: `${items.length} 颗`,
-    children: items.length > 0 ? rows(items, key, subtitle, image) : [ui.text({ key: `${key}:empty`, style: "footnote", text: empty })],
+/** 一颗图标一枚 chip（1.2）：截到的图，没有就用应用图标；钉死的系统项画成拖不动的。 */
+function chip(item: MenuBarExtra, lane: string, image: ImageOf): UINode {
+  return ui.chip({
+    key: item.id,
+    lane,
+    title: displayName(item),
+    image: image(item),
+    symbol: "app.dashed",
+    disabled: !item.movable,
+    help: item.movable ? item.title || undefined : "系统钉死在最右，挪不动",
   });
 }
 
@@ -149,13 +199,14 @@ export function renderPage(session: PageSession): UINode {
     case "failed":
       return ui.empty({ key: "failed", symbol: "exclamationmark.triangle", title: "没读出来", hint: status.message });
     case "ready":
-      return ready(session, status.layout);
+      return ready(session, status.layout, status.items);
   }
 }
 
-function ready(session: PageSession, layout: Layout): UINode {
+function ready(session: PageSession, layout: Layout, items: MenuBarExtra[]): UINode {
   const image: ImageOf = (item) => session.image(item);
   const hiddenCount = layout.hidden.length + layout.always.length;
+  const hasAlways = items.some((item) => item.mine === ALWAYS);
   const children: UINode[] = [
     ui.row({
       key: "state",
@@ -172,21 +223,41 @@ function ready(session: PageSession, layout: Layout): UINode {
       accessory: "none",
     }),
   ];
-  if (layout.notched.length > 0) {
-    children.push(section("notch", "被刘海挡住", layout.notched, "", () => "在显示段里，但落在刘海下面看不见：拖到竖线左边收起，或者少放几颗", image));
+  if (session.notice) {
+    children.push(ui.note({ key: "notice", tint: "alert", body: session.notice }));
   }
+  const lanes = [
+    { key: "shown", title: "显示", empty: "竖线右边的图标一直显示" },
+    { key: "hidden", title: "隐藏", empty: "拖到这里，收起时它就藏起来" },
+  ];
+  if (hasAlways) lanes.push({ key: "always", title: "永远隐藏", empty: "拖到这里，只有 ⌥ 点「‹」时才出来" });
   children.push(
-    section("shown", "显示", layout.shown.filter((item) => !layout.notched.includes(item)), "竖线右边的图标一直显示", (item) => item.title || undefined, image),
-    section("hidden", "隐藏", layout.hidden, "按住 ⌘ 把图标拖到竖线左边，收起时它就藏起来", (item) => item.title || undefined, image),
+    layoutNodes.lanes({
+      key: "lanes",
+      label: "菜单栏的分段",
+      lanes,
+      onMove: (move) => void session.arrange(move),
+      children: [
+        ...layout.shown.map((item) => chip(item, "shown", image)),
+        ...layout.hidden.map((item) => chip(item, "hidden", image)),
+        ...(hasAlways ? layout.always.map((item) => chip(item, "always", image)) : []),
+      ],
+    }),
   );
-  if (layout.always.length > 0) {
-    children.push(section("always", "永远隐藏", layout.always, "", (item) => item.title || "⌥ 点「‹」时才出来", image));
+  if (layout.notched.length > 0) {
+    children.push(
+      ui.text({
+        key: "notch",
+        style: "footnote",
+        text: `${layout.notched.map(displayName).join("、")} 在显示段里，但落在刘海下面看不见：拖到「隐藏」收起，或者少放几颗。`,
+      }),
+    );
   }
   children.push(
     ui.text({
       key: "how",
       style: "footnote",
-      text: "分段靠两条竖线：按住 ⌘ 拖动图标越过竖线就换了段。最左边那条是「永远隐藏」，只有 ⌥ 点「‹」才露出来。菜单栏没变时 Jarvis 不读它，空闲不占 CPU。",
+      text: "把图标拖到另一段或同一段里的另一个位置，Jarvis 就替你在菜单栏里挪过去（挪的那一下指针会闪一下）；也可以照旧按住 ⌘ 在菜单栏里拖。最左边那条竖线是「永远隐藏」，只有 ⌥ 点「‹」才露出来。",
     }),
   );
   return ui.scroll({ key: "page", children: [ui.stack({ key: "content", children })] });

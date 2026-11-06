@@ -185,6 +185,19 @@ manifest `contributes.settings.preferences` 与各服务 `preferences` 里声明
   `closed` / `none` 之后不再推；开着超过 10 分钟的不再观察。宿主只为带了 `onMenu` 的那一次装观察，不常驻。
 - 限频每分钟 ≤ 30 次。
 
+#### `jarvis.menuBarExtras.move` — 挪动菜单栏上的项（能力 `menuBarExtras.control`，高档，借辅助功能，SDK 2.16，宿主 ≥ 3.3.7）
+
+jarvis-mac `specs/20261106-092550-menubar-arrange-from-toolbox` A-1。
+`move(id, { before } | { after })` → `{ moved, frame }`：把一颗挪到另一颗的左边 / 右边（二者恰给一个；锚点可以是钉死的系统项、你自己的状态项）。
+
+- 宿主合成一次 ⌘ 拖动（中点按下 → 分 8 步拖到锚点那一侧往里约 6pt → 松开，约 0.25 s），做完把指针放回原处，再读回一次清单核对。
+  `moved` 为真 = 读回时它正挨在锚点要求的那一边；为假时**宿主不重试**，`frame` 是读回的位置（读不到为 `null`），你决定怎么办。
+- **要挪的与锚点都得此刻看得见**：被挤出屏幕的（收着的段里那些）、刘海下面的报 `target.unavailable`（`detail`：`offscreen` / `notch` / `missing`）——
+  宿主不替你露出来，先露出要用到的段、等 `list()` 里它们进了屏幕再挪。
+- 护栏写死在宿主、对谁都一样：一次只挪一个（正在挪时再来报 `rate.limited`，`detail: "busy"`，不排队）、每分钟 ≤ 30 次（`detail: "perMinute"`）；
+  钉死的系统项不挪（`invalid.argument`，挪到它旁边可以）；挪的那 0.25 s 里用户动了鼠标或按了键就拖回原处松开，报 `cancelled`（`detail: "userInput"`）。
+- 只在用户操作时调：持续把顺序扳回来（每隔一会儿挪一遍）是被明确拒绝的用法。
+
 #### `jarvis.inputSources` — 键盘输入源（能力 `inputSources.read` / `inputSources.select`，中档，不借系统权限，SDK 2.13）
 
 jarvis-mac `specs/20261030-170731-input-source-switch-p1` N-1。

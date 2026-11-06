@@ -30,9 +30,11 @@ import type {
   MenuBarExtra,
   MenuBarExtraCapture,
   MenuBarExtrasChange,
+  MenuBarExtrasMoveResult,
   MenuBarExtrasPressResult,
   MenuBarMenuState,
   MenuBarModel,
+  MenuBarMoveTarget,
   MenuBarPointerEvent,
   OrbMeterModel,
   ScreenInfo,
@@ -254,6 +256,15 @@ export interface MenuBarExtrasAPI {
    * `onMenu`：这一次点开之后那个应用的菜单开了、关了，或者根本没开菜单（`none`）；`closed` / `none` 之后不再推。
    */
   press(id: string, options?: { button?: "left" | "right"; onMenu?: (state: MenuBarMenuState) => void }): Promise<MenuBarExtrasPressResult>;
+  /**
+   * 把一颗挪到另一颗的左边（`{ before }`）或右边（`{ after }`）（SDK 2.16，能力 `menuBarExtras.control`，借辅助功能；宿主 ≥ 3.3.7）。
+   * 宿主合成一次 ⌘ 拖动、做完把指针放回原处，再读回一次位置核对。
+   *
+   * 护栏写死在宿主、对谁都一样：一次只挪一个（正在挪报 `rate.limited`，`detail: "busy"`）、每分钟 ≤ 30 次；钉死的系统项不挪（`invalid.argument`）；
+   * 要挪的与锚点都得**此刻看得见**——在屏幕外、刘海下的报 `target.unavailable`（`detail`：`missing` / `offscreen` / `notch`），宿主不替你露出来；
+   * 用户中途动了鼠标或按了键就中止、放回原位，报 `cancelled`（`detail: "userInput"`）。**不自动重试**：`moved: false` 时看 `frame` 自己决定。
+   */
+  move(id: string, target: MenuBarMoveTarget): Promise<MenuBarExtrasMoveResult>;
 }
 
 /**

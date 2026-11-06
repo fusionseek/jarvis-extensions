@@ -16,6 +16,9 @@ let preferences = {};
 let items = [];
 const subscriptions = [];
 const runs = [];
+const moves = [];
+let onRun;
+let moveReply = () => ({ moved: true, frame: { x: 0, y: 0, width: 32, height: 33 } });
 const host = createTestHost({
   async: {
     "menuBar.update": async () => null,
@@ -28,7 +31,15 @@ const host = createTestHost({
     "menuBarExtras.list": async () => items,
     "menuBarExtras.observe": async () => null,
     "menuBarExtras.unsubscribe": async () => null,
-    "commands.run": async (params) => void runs.push(params),
+    "commands.run": async (params) => {
+      runs.push(params);
+      onRun?.(params);
+    },
+    "menuBarExtras.move": async (params) => {
+      moves.push(params);
+      return moveReply(params);
+    },
+    "permissions.request": async (params) => ({ granted: [...granted, ...params.ids] }),
   },
 });
 await import(pathToFileURL(join(extensionRoot, "dist", "extension.js")).href);
@@ -126,7 +137,7 @@ test("1.1：在菜单栏里展开之后，被刘海挡住的放进副栏——�
   assert.ok(blank("hidden"));
 });
 
-test("工具箱页：按边界分三段，刘海下面的单独标出", async () => {
+test("工具箱页（1.2）：三条可以拖的道，每颗一枚 chip；刘海下面的仍在显示道、下面单独说一句", async () => {
   items = [
     extra("com.always", -10300, { name: "很少用" }),
     extra("me.always", -10260, { width: 5016, mine: "always", onScreen: false, screen: null }),
@@ -138,12 +149,62 @@ test("工具箱页：按边界分三段，刘海下面的单独标出", async ()
   ];
   await host.dispatch({ type: "activate", context: { surface: "toolbox", entry: "toolbox", granted, preferences, commands: [] } });
   await host.settle();
-  assert.ok(host.find((node) => node.key === "hidden:com.hidden"));
-  assert.ok(host.find((node) => node.key === "always:com.always"));
-  assert.ok(host.find((node) => node.key === "notch:com.figma"));
-  assert.ok(host.find((node) => node.key === "shown:com.wifi"));
-  assert.equal(host.find((node) => node.key === "shown:com.figma"), undefined, "被刘海挡住的不再列在显示段");
+  const lanes = host.find((node) => node.kind === "lanes");
+  assert.deepEqual(lanes.props.lanes.map((lane) => lane.key), ["shown", "hidden", "always"]);
+  assert.match(lanes.on.move, /^h\d+$/, "拖完回传 onMove");
+  const placement = Object.fromEntries(lanes.children.map((chip) => [chip.key, chip.props.lane]));
+  assert.deepEqual(placement, { "com.figma": "shown", "com.wifi": "shown", "com.hidden": "hidden", "com.always": "always" }, "自己的竖线与「‹」不是 chip");
+  assert.match(host.find((node) => node.key === "notch").props.text, /Figma/);
   assert.equal(host.find((node) => node.key === "state").props.title, "已收起 2 颗");
+});
+
+test("工具箱页（1.2）：拖一颗到隐藏道——先请后台露出隐藏段、等它进屏幕、挪到第一颗的左边、再请后台收回", async () => {
+  const collapsed = [
+    extra("com.hidden", -5250, { name: "藏起来的", onScreen: false, screen: null }),
+    extra("me.hidden", -4199, { width: 5016, mine: "hidden", onScreen: false, screen: null }),
+    extra("com.wifi", 1336, { name: "Wi‑Fi" }),
+    extra("me.toggle", 1400, { width: 26, mine: "toggle" }),
+  ];
+  const expanded = [
+    extra("com.hidden", 1200, { name: "藏起来的" }),
+    extra("me.hidden", 1232, { width: 10, mine: "hidden" }),
+    extra("com.wifi", 1336, { name: "Wi‑Fi" }),
+    extra("me.toggle", 1400, { width: 26, mine: "toggle" }),
+  ];
+  items = collapsed;
+  runs.length = 0;
+  moves.length = 0;
+  onRun = (params) => {
+    if (params.id === "arrange") items = params.argument === "done" ? collapsed : expanded;
+  };
+  host.dispatch({ type: "deactivate" });
+  await host.dispatch({ type: "activate", context: { surface: "toolbox", entry: "toolbox", granted, preferences, commands: [] } });
+  await host.settle();
+  await host.fire(host.find((node) => node.kind === "lanes"), "move", { key: "com.wifi", lane: "hidden", index: 0 });
+  await host.settle();
+  assert.deepEqual(runs.map((run) => run.argument), ["hidden", "done"], "露出来、挪完收回去");
+  assert.deepEqual(moves, [{ id: "com.wifi", before: "com.hidden" }]);
+  assert.equal(host.find((node) => node.key === "notice"), undefined, "挪成了不说话");
+
+  // 挪不成：宿主报被刘海挡住，页面顶上一句话。
+  runs.length = 0;
+  moveReply = () => {
+    throw { code: "target.unavailable", message: "在刘海下面", detail: "notch" };
+  };
+  await host.fire(host.find((node) => node.kind === "lanes"), "move", { key: "com.wifi", lane: "hidden", index: 0 });
+  await host.settle();
+  assert.match(host.find((node) => node.key === "notice").props.body, /刘海/);
+  assert.deepEqual(runs.map((run) => run.argument), ["hidden", "done"], "挪不成也收回去");
+
+  // 落回原处：什么都不做。
+  runs.length = 0;
+  moves.length = 0;
+  await host.fire(host.find((node) => node.kind === "lanes"), "move", { key: "com.wifi", lane: "shown", index: 0 });
+  await host.settle();
+  assert.deepEqual(runs, []);
+  assert.deepEqual(moves, []);
+  onRun = undefined;
+  moveReply = () => ({ moved: true, frame: null });
 });
 
 test("工具箱页：没有辅助功能权限时给引导", async () => {

@@ -12,7 +12,10 @@
  * - **点开菜单栏上的项**（N-2）：副栏里点一颗，先露出它所在的段、等它挪进屏幕、点开，菜单一关就收回；
  * - **弹窗锚到状态项、宽度随内容**（N-3 / N-4）：副栏就是一条挂在「‹」下面的 `popover` 命令。
  *
- * 后台会话（菜单栏域）管收放与点开；工具箱页与副栏跑在前台会话，只读、不存状态，按钮经 `toggle` / `reveal-item` 命令交给后台。
+ * 1.2（jarvis-mac `specs/20261106-092550-menubar-arrange-from-toolbox`）：工具箱页的三段换成可以拖的三条道（宿主的 `lanes` 节点），
+ * 拖完经宿主的「把一颗挪到另一颗旁边」（`menuBarExtras.move`）在菜单栏里挪过去；要用到藏着的段时经 `arrange` 命令临时露出来。
+ *
+ * 后台会话（菜单栏域）管收放与点开；工具箱页与副栏跑在前台会话，不存状态，收放经 `toggle` / `reveal-item` / `arrange` 命令交给后台。
  */
 import { defineExtension, type PageDefinition } from "@fusionseek/jarvis-extension-sdk";
 import { BarSession, renderBar } from "./bar.js";
@@ -42,6 +45,7 @@ defineExtension({
     toggle: () => controller.toggle(),
     bar: (context) => bar.open(context),
     "reveal-item": (context) => controller.revealItem(context.argument ?? "", context.granted),
+    arrange: (context) => controller.arrange(context.argument ?? ""),
   },
   menuBar: {
     start: (context) => controller.start(context.preferences, context.granted),
