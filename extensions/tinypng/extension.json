@@ -11,7 +11,7 @@
   },
   "main": "dist/extension.js",
   "sdk": "^2.15.0",
-  "minimumJarvisVersion": "3.3.4",
+  "minimumJarvisVersion": "3.3.5",
   "capabilities": [
     {
       "id": "network.https",

@@ -380,7 +380,7 @@ node scripts/validate.mjs extensions/foo  # 校验一个
 - 实现 `code.format`、或用了 `process.run` 的 `stdin` / `directory` / `output` 的扩展写 `"sdk": "^2.7.0"`。
 - 实现 `code.highlight` 的扩展写 `"sdk": "^2.8.0"`。
 - 实现 `files.actions` / `files.details`、或在 `process.executables[].arguments` 里写 `"{file}"` / `"{output}"` 占位符的扩展写 `"sdk": "^2.13.0"` 与 `"minimumJarvisVersion": "3.3.2"`：更早的 Jarvis 不认识这两个扩展点，也不会替换占位符。
-- 用了 `net.fetch` 的 `bodyFile` / `saveTo`（把选中的文件传上去、把响应存成产物）的扩展写 `"sdk": "^2.15.0"`，`minimumJarvisVersion` 写带 SDK 2.15 宿主能力的那一版（3.3.4 之后的下一次发布）：更早的 Jarvis 不认这两个字段，请求照发、请求体是空的。manifest 不多任何字段——主机照旧写进 `network.hosts`。
+- 用了 `net.fetch` 的 `bodyFile` / `saveTo`（把选中的文件传上去、把响应存成产物）的扩展写 `"sdk": "^2.15.0"`，`"minimumJarvisVersion": "3.3.5"`（第一个带 SDK 2.15 宿主能力的正式版）：更早的 Jarvis 不认这两个字段，请求照发、请求体是空的。manifest 不多任何字段——主机照旧写进 `network.hosts`。
 - 入驻菜单栏域、用了 `jarvis.daemon` / `jarvis.systemProxy`、`urlList` 偏好或 `network.preferenceHosts` 的扩展写 `"sdk": "^2.9.0"`。
 - 用了 `executable` 偏好的扩展写 `"minimumJarvisVersion": "3.2.8"` 以上：更早的 Jarvis 不认识这个类型，整份 manifest 读不出来。它只是 manifest 里的一种类型、SDK 运行时没变，`sdk` 照旧写 `^2.10.0`。
 - 常驻进程的 `executable` 不得是解释器（`sh`、`bash`、`zsh`、`python3`、`node`、`osascript`）：`sh {config}` 等于把配置文件当脚本跑，

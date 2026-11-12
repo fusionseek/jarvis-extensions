@@ -1,9 +1,9 @@
 {
   "registryVersion": 2,
-  "generatedAt": "2026-11-04T15:12:10.390Z",
+  "generatedAt": "2026-11-12T10:26:22.967Z",
   "source": {
     "repository": "https://github.com/fusionseek/jarvis-extensions",
-    "commit": "ac5c1583ba43e7378c9218c8562f1fd898393af8"
+    "commit": "fd8ce12500464a625586cbd14d50a6d4701a5d52"
   },
   "extensions": [
     {
@@ -1796,7 +1796,7 @@
         "sha256": "8d85dc2b0c2efe7553c3efa87e5dc69c149e0374b6dd362d867be2644f7967c1",
         "byteCount": 104329
       },
-      "updatedAt": "2026-11-02T16:17:51+08:00"
+      "updatedAt": "2026-11-04T23:13:07+08:00"
     },
     {
       "manifest": {
@@ -3110,7 +3110,7 @@
         },
         "main": "dist/extension.js",
         "sdk": "^2.15.0",
-        "minimumJarvisVersion": "3.3.4",
+        "minimumJarvisVersion": "3.3.5",
         "capabilities": [
           {
             "id": "network.https",
