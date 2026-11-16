@@ -1,4 +1,4 @@
-// jarvis-extension bundle · proxy@1.0.4 · sdk 2.17.0 · 由 scripts/build-extension.mjs 生成，请勿手改
+// jarvis-extension bundle · proxy@1.0.5 · sdk 2.17.0 · 由 scripts/build-extension.mjs 生成，请勿手改
 "use strict";
 (() => {
   // sdk/src/capabilities.ts

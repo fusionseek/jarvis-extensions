@@ -1,4 +1,4 @@
-// jarvis-extension bundle · code-highlight@1.0.5 · sdk 2.17.0 · 由 scripts/build-extension.mjs 生成，请勿手改
+// jarvis-extension bundle · code-highlight@1.0.6 · sdk 2.17.0 · 由 scripts/build-extension.mjs 生成，请勿手改
 "use strict";
 (() => {
   // sdk/src/capabilities.ts

@@ -1,4 +1,4 @@
-// jarvis-extension bundle · mac-apps@1.0.7 · sdk 2.17.0 · 由 scripts/build-extension.mjs 生成，请勿手改
+// jarvis-extension bundle · mac-apps@1.0.8 · sdk 2.17.0 · 由 scripts/build-extension.mjs 生成，请勿手改
 "use strict";
 (() => {
   // sdk/src/capabilities.ts

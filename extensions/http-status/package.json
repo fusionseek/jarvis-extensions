@@ -1,6 +1,6 @@
 {
   "name": "jarvis-ext-http-status",
-  "version": "1.0.12",
+  "version": "1.0.13",
   "private": true,
   "type": "module",
   "scripts": {

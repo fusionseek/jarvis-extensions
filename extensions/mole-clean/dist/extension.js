@@ -1,4 +1,4 @@
-// jarvis-extension bundle · mole-clean@1.0.12 · sdk 2.17.0 · 由 scripts/build-extension.mjs 生成，请勿手改
+// jarvis-extension bundle · mole-clean@1.0.13 · sdk 2.17.0 · 由 scripts/build-extension.mjs 生成，请勿手改
 "use strict";
 (() => {
   // sdk/src/capabilities.ts
