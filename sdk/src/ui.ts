@@ -298,7 +298,14 @@ export interface PickerNode extends Keyed {
    * （原地弹窗的语言行、页面上「翻译成 · 中文 ▾」那种标签 + 值的行）。点开的是同一份下拉。
    */
   layout?: "full" | "compact";
+  /** 只灰展开那一段；带 `action` 时尾部那一段照常可按。 */
   disabled?: boolean;
+  /**
+   * 长在触发器尾部的一颗动作（宿主 ≥ 3.3.8，jarvis-mac `specs/20261116-175127-logcat-filter-chips` W-2）：`值 ▾ │ ⟳`，
+   * 分隔线隔开、同筛选 chip 的 × 那一段。有 `symbol` 画符号、没有画 `title`；悬停提示与读屏用 `help`，省略用 `title`。
+   * 用在「换一个来源 / 重新接这一个」是一件事的地方（Logcat 的设备 + 刷新）。更早的宿主不画它。
+   */
+  action?: ActionSpec;
   onChange: Handler<string>;
 }
 
@@ -602,7 +609,10 @@ export interface HeaderNode extends Keyed {
   subtitle?: string;
   /** 状态行前那颗点；省略不画点。`alert` / `danger` 时状态行的字也着色。 */
   tint?: Tint;
-  /** 只能是 toggle / segmented / button / iconButton / search / chip / copy。 */
+  /**
+   * 只能是 toggle / segmented / button / iconButton / search / chip / copy / picker，至多 6 颗。
+   * `picker`（宿主 ≥ 3.3.8，W-3）：这一页看的是哪一个来源（Logcat 的设备）——画成「值 ▾」那一枚。
+   */
   children: UINode[];
 }
 
@@ -671,6 +681,11 @@ export interface LogViewNode extends Keyed {
   /** ≤ 80 字，一行都没有时画的那一句。 */
   emptyText?: string;
   filter?: LogViewFilter;
+  /**
+   * 扩展自己画搜索框时交过来的查询；右上角画命中导航，⌘G / ⇧⌘G 跳。
+   * 省略时查找归宿主（宿主 ≥ 3.3.8，jarvis-mac `specs/20261116-175127-logcat-filter-chips` W-1）：⌘F 在日志区右上角打开日志查看器那条查找条
+   * （字面 / 通配 / 正则、区分大小写、计数、上一处 / 下一处），查询不进扩展。页面上不必再放搜索框。
+   */
   search?: LogViewSearch;
   /** 新行进来时贴底；省略为 `true`。 */
   follow?: boolean;

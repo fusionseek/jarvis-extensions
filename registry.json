@@ -1,9 +1,9 @@
 {
   "registryVersion": 2,
-  "generatedAt": "2026-11-16T10:30:40.458Z",
+  "generatedAt": "2026-11-16T11:59:53.410Z",
   "source": {
     "repository": "https://github.com/fusionseek/jarvis-extensions",
-    "commit": "2e29b36d3fc25dc9628034bb2cea2bcb740a8a42"
+    "commit": "deb518d9140507123cb24b1ad97d7a7adcb00990"
   },
   "extensions": [
     {
@@ -2209,10 +2209,10 @@
       "path": "extensions/logcat",
       "bundle": {
         "path": "extensions/logcat/dist/extension.js",
-        "sha256": "0fafc0b5c3b071eaf7b4905c38cd39ace43cadbf5c76a331b1f6bd83e42e42c5",
-        "byteCount": 74215
+        "sha256": "c79ec6635aedb617480b16b971958c2b595592a0fa020adafb56b6dc4d8a7d94",
+        "byteCount": 73493
       },
-      "updatedAt": "2026-11-16T18:29:10+08:00"
+      "updatedAt": "2026-11-16T18:30:52+08:00"
     },
     {
       "manifest": {

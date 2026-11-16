@@ -81,8 +81,6 @@ export class Session {
   levels: LogLevelLetter[] = [...levelOrder];
   /** 已加的筛选 chip（「添加筛选」加进来的，先后 = 加进来的先后）。只在内存里：离开页面再回来还在，重启后回到没有筛选。 */
   filters: ActiveFilter[] = [];
-  /** 查找框里的字。 */
-  search = "";
   /** 留几行（偏好 `bufferLines`）。 */
   bufferLines = defaultBufferLines;
 
@@ -439,11 +437,6 @@ export class Session {
    */
   removeFilter(kind: FilterKind): void {
     this.filters = this.filters.filter((filter) => filter.kind !== kind);
-    jarvis.ui.update();
-  }
-
-  setSearch(text: string): void {
-    this.search = text;
     jarvis.ui.update();
   }
 

@@ -1086,7 +1086,7 @@
       key: "header",
       title: "Logcat",
       ...status.text !== null ? { subtitle: status.text, tint: status.tint } : {},
-      children: gate ? [] : [searchField(session2), refreshButton(session2), clearButton(session2)]
+      children: gate ? [] : [devicePicker(session2), clearButton(session2)]
     });
     if (gate) return ui.stack({ spacing: "loose", children: [header, gate] });
     const built = buildFilter(session2.levels, session2.filters, session2.process === null ? null : session2.trackedPids);
@@ -1094,14 +1094,14 @@
       spacing: "regular",
       children: [
         header,
+        // 筛选一行：前面那一段折行（chip 加多了接到下一行），行数压在右端、不跟着折。
         ui.stack({
           key: "controls",
           axis: "horizontal",
           spacing: "tight",
           alignment: "center",
-          children: [devicePicker(session2), ...levelChips(session2), ui.spacer(), linesPicker(session2)]
+          children: [filterRow(session2, []), linesPicker(session2)]
         }),
-        filterRow(session2),
         ...problemLine(built.problems),
         ...endedNote(session2),
         logView(session2, built.filter)
@@ -1132,20 +1132,12 @@
           children: [
             devicePicker(session2),
             ui.spacer(),
-            refreshButton(session2),
             clearButton(session2),
             ui.iconButton({ key: "window", symbol: "macwindow", label: "\u5728\u7A97\u53E3\u4E2D\u6253\u5F00\uFF1A\u65E5\u5FD7\u8981\u5BBD\uFF0C\u7A97\u53E3\u91CC\u4E00\u884C\u653E\u5F97\u4E0B\u5168\u90E8\u516D\u5217", onPress: () => void session2.openWindow() })
           ]
         }),
-        filterRow(session2),
-        ui.stack({
-          key: "row-levels",
-          axis: "horizontal",
-          spacing: "tight",
-          alignment: "center",
-          children: [...levelChips(session2), ui.spacer(), linesPicker(session2)]
-        }),
-        ui.stack({ key: "row-text", axis: "horizontal", spacing: "tight", alignment: "center", children: [searchField(session2)] }),
+        // 面板只有 376 宽：行数也进折行的那一段，排在级别后面。
+        filterRow(session2, [linesPicker(session2)]),
         // 面板没有页头：只有要用户留意的状态（断开、流断了）才单列一行。
         ...status.tint === "alert" && status.text !== null ? [ui.text({ key: "status", text: status.text, style: "footnote", tint: "alert", lines: 1 })] : [],
         ...problemLine(built.problems),
@@ -1210,11 +1202,18 @@
       label: "\u8BBE\u5907",
       options: options.length > 0 ? options : [{ value: "", title: "\u6CA1\u6709\u8BBE\u5907" }],
       value: serial,
-      disabled: options.length <= 1,
+      action: {
+        id: "refresh",
+        title: "\u5237\u65B0",
+        symbol: "arrow.clockwise",
+        help: "\u5237\u65B0\uFF1A\u91CD\u65B0\u63A5\u4E00\u6B21\u8FD9\u53F0\u8BBE\u5907\uFF0C\u5148\u8865\u4E0A\u624B\u673A\u91CC\u6700\u8FD1\u7684\u90A3\u4E9B\u884C",
+        disabled: session2.opening,
+        onPress: () => void session2.refresh()
+      },
       onChange: (value) => void session2.selectDevice(value)
     });
   }
-  function filterRow(session2) {
+  function filterRow(session2, trailing) {
     return ui.stack({
       key: "row-filters",
       axis: "horizontal",
@@ -1229,7 +1228,9 @@
           options: addableFilters(session2.filters),
           onAdd: (value) => session2.addFilter(value)
         }),
-        ...session2.filters.map((filter) => filterChip(session2, filter))
+        ...session2.filters.map((filter) => filterChip(session2, filter)),
+        ...levelChips(session2),
+        ...trailing
       ]
     });
   }
@@ -1284,9 +1285,6 @@
       })
     );
   }
-  function searchField(session2) {
-    return ui.search({ key: "search", value: session2.search, placeholder: "\u67E5\u627E", label: "\u5728\u663E\u793A\u51FA\u6765\u7684\u65E5\u5FD7\u91CC\u67E5\u627E", onChange: (text) => session2.setSearch(text) });
-  }
   function linesPicker(session2) {
     return ui.picker({
       key: "lines",
@@ -1295,15 +1293,6 @@
       options: bufferLineChoices.map((choice) => ({ ...choice })),
       value: String(session2.bufferLines),
       onChange: (value) => void session2.changeBufferLines(Number(value), true)
-    });
-  }
-  function refreshButton(session2) {
-    return ui.iconButton({
-      key: "refresh",
-      symbol: "arrow.clockwise",
-      label: "\u5237\u65B0\uFF1A\u91CD\u65B0\u63A5\u4E00\u6B21\uFF0C\u5148\u8865\u4E0A\u624B\u673A\u91CC\u6700\u8FD1\u7684\u90A3\u4E9B\u884C",
-      disabled: session2.opening,
-      onPress: () => void session2.refresh()
     });
   }
   function clearButton(session2) {
@@ -1343,7 +1332,6 @@
     ];
   }
   function logView(session2, filter) {
-    const query = session2.search.trim();
     const waitingForProcess = session2.process !== null && !session2.processRunning && session2.trackedPids.length === 0;
     return layout.logView({
       key: "log",
@@ -1351,7 +1339,6 @@
       label: "\u624B\u673A\u65E5\u5FD7",
       emptyText: waitingForProcess ? `\u300C${shorten(session2.process ?? "", 48)}\u300D\u8FD8\u6CA1\u5728\u8DD1\uFF1A\u542F\u52A8\u5B83\uFF0C\u65E5\u5FD7\u4F1A\u63A5\u7740\u51FA\u73B0` : "\u8FD9\u4E9B\u6761\u4EF6\u4E0B\u8FD8\u6CA1\u6709\u65E5\u5FD7",
       ...filter ? { filter } : {},
-      ...query !== "" ? { search: { query: session2.search } } : {},
       follow: true
     });
   }
@@ -1392,8 +1379,6 @@
       this.levels = [...levelOrder];
       /** 已加的筛选 chip（「添加筛选」加进来的，先后 = 加进来的先后）。只在内存里：离开页面再回来还在，重启后回到没有筛选。 */
       this.filters = [];
-      /** 查找框里的字。 */
-      this.search = "";
       /** 留几行（偏好 `bufferLines`）。 */
       this.bufferLines = defaultBufferLines;
       this.active = false;
@@ -1712,10 +1697,6 @@
      */
     removeFilter(kind) {
       this.filters = this.filters.filter((filter) => filter.kind !== kind);
-      jarvis.ui.update();
-    }
-    setSearch(text) {
-      this.search = text;
       jarvis.ui.update();
     }
     /** 工具箱面板里那颗「在窗口中打开」。宿主拒绝时只记日志：面板照常能用。 */

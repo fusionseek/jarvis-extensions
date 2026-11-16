@@ -92,15 +92,22 @@ test("只连着一台：自动选它，按偏好的行数开流；日志区拿�
   const header = host.find((node) => node.kind === "header");
   assert.equal(header.props.subtitle, "Pixel 8 · 每秒 512 行");
   assert.equal(header.props.tint, "live");
-  assert.deepEqual(header.children.map((child) => child.key), ["search", "refresh", "clear"]);
+  assert.deepEqual(header.children.map((child) => child.key), ["device", "clear"], "设备进了页头；查找归宿主（⌘F），没有查找框");
+  const device = byKey("device");
+  assert.equal(device.props.disabled, undefined, "只有一台也不置灰");
+  assert.equal(device.props.action.symbol, "arrow.clockwise", "刷新长在设备下拉的尾部");
+  assert.equal(byKey("search"), undefined);
+  assert.equal(byKey("refresh"), undefined, "不再单独一颗");
+  assert.deepEqual(host.latest.children.map((child) => child.key), ["header", "controls", "log"], "页头下第一行就是筛选");
+  assert.deepEqual(byKey("controls").children.map((child) => child.key), ["row-filters", "lines"]);
   assert.equal(host.latest.kind, "stack", "根不是 scroll：logView 自己滚");
 });
 
-test("刷新：关掉旧流再开一条；清空只清 Jarvis 里那一份", async () => {
+test("刷新（设备下拉尾部那一段）：关掉旧流再开一条；清空只清 Jarvis 里那一份", async () => {
   reset([{ serial: "P8", name: "Pixel 8" }]);
   await activate();
   const first = latestStream();
-  await fire("refresh", "press");
+  await pressAction(byKey("device"), "refresh");
   assert.equal(first.open, false, "旧的那条关了");
   const second = latestStream();
   assert.notEqual(second.stream, first.stream);
@@ -111,34 +118,32 @@ test("刷新：关掉旧流再开一条；清空只清 Jarvis 里那一份", asy
   assert.equal(phone.openStreams.length, 1, "同一时刻只占一条");
 });
 
-test("级别 chip、查找框 → logView 的条件；至少留一档级别", async () => {
+test("级别 chip → logView 的条件；至少留一档级别；查找不经过扩展（不给 search）", async () => {
   reset([{ serial: "P8", name: "Pixel 8" }]);
   await activate();
   for (const level of ["V", "D", "I"]) await fire(`level-${level}`, "press");
   assert.deepEqual(logView().props.filter, { levels: ["W", "E", "F"] });
-  await fire("search", "change", "Socket");
-  assert.deepEqual(logView().props.search, { query: "Socket" });
+  assert.equal(logView().props.search, undefined, "查找归宿主的日志区（⌘F）");
   for (const level of ["W", "E", "F"]) await fire(`level-${level}`, "press");
   assert.equal(byKey("level-F").props.selected, true, "最后一档关不掉");
   // 复位：这个会话后面的测试还要用。
   for (const level of ["V", "D", "I", "W", "E"]) await fire(`level-${level}`, "press");
-  await fire("search", "change", "");
   assert.equal(logView().props.filter, undefined);
 });
 
-test("筛选一行：进程 chip 一直在、没有 ×；「添加筛选」列出四种，加一枚就少一项", async () => {
+test("筛选一行：进程 chip 一直在、没有 ×；「添加筛选」列出四种，加一枚就少一项；级别排在同一行", async () => {
   reset([{ serial: "P8", name: "Pixel 8" }]);
   await activate();
   const row = byKey("row-filters");
   assert.equal(row.props.wrap, true, "这一行折行");
-  assert.deepEqual(row.children.map((child) => child.key), ["process", "add-filter"]);
+  assert.deepEqual(row.children.map((child) => child.key), ["process", "add-filter", "level-V", "level-D", "level-I", "level-W", "level-E", "level-F"]);
   const chip = byKey("process");
   assert.equal(chip.kind, "filter");
   assert.equal(chip.props.mode, "single");
   assert.equal(chip.on.remove, undefined, "进程是固定的筛选器");
   assert.deepEqual(byKey("add-filter").props.options.map((option) => option.title), ["标签", "排除标签", "正文包含", "正则"]);
   await fire("add-filter", "add", "tags");
-  assert.deepEqual(byKey("row-filters").children.map((child) => child.key), ["process", "add-filter", "filter-tags"]);
+  assert.deepEqual(byKey("row-filters").children.map((child) => child.key), ["process", "add-filter", "filter-tags", "level-V", "level-D", "level-I", "level-W", "level-E", "level-F"], "加进来的排在级别前面");
   assert.deepEqual(byKey("add-filter").props.options.map((option) => option.value), ["excludeTags", "text", "lineRegex"]);
   assert.equal(logView().props.filter, undefined, "刚加进来、还没勾：不限任何东西");
   await fire("filter-tags", "remove");
@@ -274,7 +279,7 @@ test("两台设备：选第一台能用的；下拉换一台就关旧开新、�
   ]);
   await activate();
   assert.equal(latestStream().serial, "P8");
-  assert.equal(byKey("device").props.disabled, false);
+  assert.equal(byKey("device").props.disabled, undefined);
   await fire("process", "change", "com.chat");
   const before = latestStream();
   await fire("device", "change", "TAB");
@@ -303,12 +308,15 @@ test("空态：未找到 adb / 没有设备 / 未授权调试 / 离线，各说�
   assert.equal(latestStream().serial, "EMU", "允许了调试之后自己接上");
 });
 
-test("工具箱面板：同一组控件排成四行（筛选一行折行）、日志区在最后；多一颗「在窗口中打开」，没有页头", async () => {
+test("工具箱面板：同一组控件排成两行（筛选 + 级别 + 行数一行、折行）、日志区在最后；多一颗「在窗口中打开」，没有页头", async () => {
   reset([{ serial: "P8", name: "Pixel 8" }]);
   await activate({ surface: "toolbox" });
   assert.equal(host.find((node) => node.kind === "header"), undefined);
-  assert.deepEqual(host.latest.children.map((child) => child.key), ["row-target", "row-filters", "row-levels", "row-text", "log"]);
-  for (const key of ["device", "process", "add-filter", "refresh", "clear", "lines", "search", "level-V"]) assert.ok(byKey(key), `面板里有 ${key}`);
+  assert.deepEqual(host.latest.children.map((child) => child.key), ["row-target", "row-filters", "log"]);
+  assert.deepEqual(byKey("row-target").children.map((child) => child.key ?? child.kind), ["device", "spacer", "clear", "window"]);
+  assert.deepEqual(byKey("row-filters").children.map((child) => child.key), ["process", "add-filter", "level-V", "level-D", "level-I", "level-W", "level-E", "level-F", "lines"]);
+  assert.equal(byKey("device").props.action.id, "refresh");
+  assert.equal(byKey("search"), undefined, "查找归宿主（⌘F）");
   assert.equal(byKey("filter"), undefined, "过滤框退役了：它能写的每一样都有了 chip");
   await fire("window", "press");
   assert.ok(host.invocations.some((request) => request.namespace === "window" && request.method === "open"));

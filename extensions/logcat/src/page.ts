@@ -1,11 +1,13 @@
 /**
- * 页面：窗口里一页（页头 + 两行控件 + 日志区），工具箱面板里同一组控件收成四行、日志区吃掉剩下的高。
+ * 页面：窗口里一页（页头 + 一行筛选 + 日志区），工具箱面板里同一组控件收成两行、日志区吃掉剩下的高。
  *
  * 两面画的是同一组东西、同样的 key——换一面不该让人以为点进来的是另一个工具；差别只在排法（窗口有页头、面板没有）
  * 与面板里多一颗「在窗口中打开」（日志要宽：一行是时间、PID、TID、级别、标签、正文六列，368pt 里正文只剩一小截）。
  *
- * 筛选一行（1.1.0）是日志查看器工具栏上那一套：最前面是一直在的「进程」chip（不能移除），接着「添加筛选」，再是加进来的几枚
- * （标签 / 排除标签 / 正文包含 / 正则，各带 ×）。这一行折行（`wrap`）：面板 376 宽里两三枚就放不下了。
+ * 走查 1（jarvis-mac `specs/20261116-175127-logcat-filter-chips` W-4）：
+ * - 设备是「看哪一台」，进了页头右边；刷新长在设备下拉的尾部（`picker.action`）：换一台、重接这一台是同一枚控件。
+ * - 页头下第一行就是筛选：「进程」chip（不能移除）· 添加筛选 · 加进来的几枚 · 级别——这一段折行（`wrap`）；行数压在右端。
+ * - 没有查找框：查找归宿主的日志区（⌘F），查询不进扩展。
  *
  * 根是 `stack` 不是 `scroll`：`logView` 自己滚，放进 `scroll` 宿主会拒；竖排里它吃掉剩下的高。
  */
@@ -61,7 +63,7 @@ function renderWindow(session: Session): UINode {
     key: "header",
     title: "Logcat",
     ...(status.text !== null ? { subtitle: status.text, tint: status.tint } : {}),
-    children: gate ? [] : [searchField(session), refreshButton(session), clearButton(session)],
+    children: gate ? [] : [devicePicker(session), clearButton(session)],
   });
   if (gate) return ui.stack({ spacing: "loose", children: [header, gate] });
   const built = buildFilter(session.levels, session.filters, session.process === null ? null : session.trackedPids);
@@ -69,14 +71,14 @@ function renderWindow(session: Session): UINode {
     spacing: "regular",
     children: [
       header,
+      // 筛选一行：前面那一段折行（chip 加多了接到下一行），行数压在右端、不跟着折。
       ui.stack({
         key: "controls",
         axis: "horizontal",
         spacing: "tight",
         alignment: "center",
-        children: [devicePicker(session), ...levelChips(session), ui.spacer(), linesPicker(session)],
+        children: [filterRow(session, []), linesPicker(session)],
       }),
-      filterRow(session),
       ...problemLine(built.problems),
       ...endedNote(session),
       logView(session, built.filter),
@@ -108,20 +110,12 @@ function renderToolbox(session: Session): UINode {
         children: [
           devicePicker(session),
           ui.spacer(),
-          refreshButton(session),
           clearButton(session),
           ui.iconButton({ key: "window", symbol: "macwindow", label: "在窗口中打开：日志要宽，窗口里一行放得下全部六列", onPress: () => void session.openWindow() }),
         ],
       }),
-      filterRow(session),
-      ui.stack({
-        key: "row-levels",
-        axis: "horizontal",
-        spacing: "tight",
-        alignment: "center",
-        children: [...levelChips(session), ui.spacer(), linesPicker(session)],
-      }),
-      ui.stack({ key: "row-text", axis: "horizontal", spacing: "tight", alignment: "center", children: [searchField(session)] }),
+      // 面板只有 376 宽：行数也进折行的那一段，排在级别后面。
+      filterRow(session, [linesPicker(session)]),
       // 面板没有页头：只有要用户留意的状态（断开、流断了）才单列一行。
       ...(status.tint === "alert" && status.text !== null ? [ui.text({ key: "status", text: status.text, style: "footnote", tint: "alert", lines: 1 })] : []),
       ...problemLine(built.problems),
@@ -192,19 +186,30 @@ function devicePicker(session: Session): UINode {
   if (serial !== "" && !options.some((option) => option.value === serial)) {
     options.unshift({ value: serial, title: `${session.deviceName ?? serial}（已断开）` });
   }
+  // 不再置灰：只有一台时 1.1.0 之前把它灰掉，看上去像坏了；点开就是那一台（打着勾），尾部的刷新任何时候都能按。
   return ui.picker({
     key: "device",
     layout: "compact",
     label: "设备",
     options: options.length > 0 ? options : [{ value: "", title: "没有设备" }],
     value: serial,
-    disabled: options.length <= 1,
+    action: {
+      id: "refresh",
+      title: "刷新",
+      symbol: "arrow.clockwise",
+      help: "刷新：重新接一次这台设备，先补上手机里最近的那些行",
+      disabled: session.opening,
+      onPress: () => void session.refresh(),
+    },
     onChange: (value) => void session.selectDevice(value),
   });
 }
 
-/** 筛选一行：进程（固定）· 添加筛选 · 加进来的几枚。折行。 */
-function filterRow(session: Session): UINode {
+/**
+ * 筛选一行：进程（固定）· 添加筛选 · 加进来的几枚 · 级别（+ 面板里的行数）。折行。
+ * @param trailing 接在级别后面、一起折行的控件（面板里的行数）。
+ */
+function filterRow(session: Session, trailing: UINode[]): UINode {
   return ui.stack({
     key: "row-filters",
     axis: "horizontal",
@@ -220,6 +225,8 @@ function filterRow(session: Session): UINode {
         onAdd: (value) => session.addFilter(value as ActiveFilter["kind"]),
       }),
       ...session.filters.map((filter) => filterChip(session, filter)),
+      ...levelChips(session),
+      ...trailing,
     ],
   });
 }
@@ -280,10 +287,6 @@ function levelChips(session: Session): UINode[] {
   );
 }
 
-function searchField(session: Session): UINode {
-  return ui.search({ key: "search", value: session.search, placeholder: "查找", label: "在显示出来的日志里查找", onChange: (text) => session.setSearch(text) });
-}
-
 function linesPicker(session: Session): UINode {
   return ui.picker({
     key: "lines",
@@ -292,16 +295,6 @@ function linesPicker(session: Session): UINode {
     options: bufferLineChoices.map((choice) => ({ ...choice })),
     value: String(session.bufferLines),
     onChange: (value) => void session.changeBufferLines(Number(value), true),
-  });
-}
-
-function refreshButton(session: Session): UINode {
-  return ui.iconButton({
-    key: "refresh",
-    symbol: "arrow.clockwise",
-    label: "刷新：重新接一次，先补上手机里最近的那些行",
-    disabled: session.opening,
-    onPress: () => void session.refresh(),
   });
 }
 
@@ -344,8 +337,8 @@ function endedNote(session: Session): UINode[] {
   ];
 }
 
+/** 日志区。不给 `search`：查找归宿主（⌘F），查询不进扩展。 */
 function logView(session: Session, filter: ReturnType<typeof buildFilter>["filter"]): UINode {
-  const query = session.search.trim();
   const waitingForProcess = session.process !== null && !session.processRunning && session.trackedPids.length === 0;
   return layout.logView({
     key: "log",
@@ -353,7 +346,6 @@ function logView(session: Session, filter: ReturnType<typeof buildFilter>["filte
     label: "手机日志",
     emptyText: waitingForProcess ? `「${shorten(session.process ?? "", 48)}」还没在跑：启动它，日志会接着出现` : "这些条件下还没有日志",
     ...(filter ? { filter } : {}),
-    ...(query !== "" ? { search: { query: session.search } } : {}),
     follow: true,
   });
 }
