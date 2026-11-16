@@ -55,29 +55,54 @@ test("进程下拉至多 200 项", () => {
   assert.equal(model.processOptions(many, null).length, 200);
 });
 
-test("条件：什么都不限时不给 filter；级别全开不写 levels", () => {
-  assert.deepEqual(model.buildFilter(["V", "D", "I", "W", "E", "F"], "", null), { filter: undefined, problems: [] });
+const ALL_LEVELS = ["V", "D", "I", "W", "E", "F"];
+
+test("条件：什么都不限时不给 filter；级别全开不写 levels；空着的筛选不限任何东西", () => {
+  assert.deepEqual(model.buildFilter(ALL_LEVELS, [], null), { filter: undefined, problems: [] });
+  const empty = [{ kind: "tags", values: [] }, { kind: "text", text: "" }, { kind: "lineRegex", text: "" }];
+  assert.deepEqual(model.buildFilter(ALL_LEVELS, empty, null), { filter: undefined, problems: [] });
+  assert.deepEqual(model.buildFilter(["W", "E", "F"], [], null).filter, { levels: ["W", "E", "F"] });
 });
 
-test("条件：chip 与 level: 取交集；交集为空用 pids: [] 表达「一行都不显示」", () => {
-  assert.deepEqual(model.buildFilter(["I", "W", "E"], "level:W", null).filter, { levels: ["W", "E"] });
-  const none = model.buildFilter(["V", "D"], "level:E", null);
-  assert.deepEqual(none.filter, { pids: [] });
-  assert.match(none.problems.join(), /没有交集/);
+test("条件：选了进程就是它记住的 pid（可能为空：还没跑起来，一行都不显示）", () => {
+  assert.deepEqual(model.buildFilter(ALL_LEVELS, [], [10, 11]).filter, { pids: [10, 11] });
+  assert.deepEqual(model.buildFilter(ALL_LEVELS, [], []).filter, { pids: [] });
 });
 
-test("条件：选了进程就是它记住的 pid（可能为空）；pid: 与它取交集；没选进程时 pid: 单独生效", () => {
-  const all = ["V", "D", "I", "W", "E", "F"];
-  assert.deepEqual(model.buildFilter(all, "", [10, 11]).filter, { pids: [10, 11] });
-  assert.deepEqual(model.buildFilter(all, "", []).filter, { pids: [] }, "进程还没跑起来：一行都不显示");
-  assert.deepEqual(model.buildFilter(all, "pid:11 pid:99", [10, 11]).filter, { pids: [11] });
-  assert.deepEqual(model.buildFilter(all, "pid:99", null).filter, { pids: [99] });
+test("条件：标签、排除标签、正文、整行正则各进各的字段", () => {
+  const filters = [
+    { kind: "tags", values: ["OkHttp", "okhttp", " Net "] },
+    { kind: "excludeTags", values: ["chatty"] },
+    { kind: "text", text: "timeout" },
+    { kind: "lineRegex", text: "\\s4120\\s" },
+  ];
+  assert.deepEqual(model.buildFilter(ALL_LEVELS, filters, null), {
+    filter: { tags: ["OkHttp", "Net"], excludeTags: ["chatty"], text: "timeout", lineRegex: "\\s4120\\s" },
+    problems: [],
+  });
 });
 
-test("条件：标签、排除、正文与正则原样交给宿主", () => {
-  const built = model.buildFilter(["V", "D", "I", "W", "E", "F"], "tag:Ok -tag:chatty /time.*out/", null);
-  assert.deepEqual(built.filter, { tags: ["Ok"], excludeTags: ["chatty"], text: "time.*out", regex: true });
-  assert.deepEqual(model.buildFilter(["V", "D", "I", "W", "E", "F"], "hello world", null).filter, { text: "hello world" });
+test("条件：标签超过 16 个只取前 16 个、正文超过 200 字只取前 200 字，并说一句", () => {
+  const many = Array.from({ length: 20 }, (_, index) => `T${index}`);
+  const built = model.buildFilter(ALL_LEVELS, [{ kind: "tags", values: many }, { kind: "text", text: "x".repeat(250) }], null);
+  assert.equal(built.filter.tags.length, 16);
+  assert.equal(built.filter.text.length, 200);
+  assert.match(built.problems.join("；"), /标签只取前 16 个.*正文条件只取前 200 个字/);
+});
+
+test("添加筛选：每种至多一枚，加过的不再列；改值类型对不上不动；移除之后又能加", () => {
+  assert.deepEqual(model.addableFilters([]).map((entry) => entry.value), ["tags", "excludeTags", "text", "lineRegex"]);
+  let filters = model.addFilter([], "lineRegex");
+  filters = model.addFilter(filters, "tags");
+  filters = model.addFilter(filters, "tags");
+  assert.deepEqual(filters, [{ kind: "lineRegex", text: "" }, { kind: "tags", values: [] }], "先后 = 加进来的先后");
+  assert.deepEqual(model.addableFilters(filters).map((entry) => entry.value), ["excludeTags", "text"]);
+  filters = model.updateFilter(filters, "tags", ["OkHttp", "", 3]);
+  filters = model.updateFilter(filters, "lineRegex", ["not", "a", "string"]);
+  filters = model.updateFilter(filters, "text", "没有这一枚");
+  assert.deepEqual(filters, [{ kind: "lineRegex", text: "" }, { kind: "tags", values: ["OkHttp"] }]);
+  assert.equal(model.isTagFilter(filters[1]), true);
+  assert.equal(model.isTagFilter(filters[0]), false);
 });
 
 test("状态行：接着时绿点 + 每秒几行；断开、流断了是橙色；没选设备什么都不写", () => {

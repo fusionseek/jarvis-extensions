@@ -1,16 +1,16 @@
 {
   "registryVersion": 2,
-  "generatedAt": "2026-11-16T01:28:45.521Z",
+  "generatedAt": "2026-11-16T10:10:56.785Z",
   "source": {
     "repository": "https://github.com/fusionseek/jarvis-extensions",
-    "commit": "0b58e10692bcd9c4b9f01e2b31a031407d73eb09"
+    "commit": "7594a13977bbc088b618959dcd6b951cf72853bd"
   },
   "extensions": [
     {
       "manifest": {
         "manifestVersion": 2,
         "id": "android-apps",
-        "version": "1.0.9",
+        "version": "1.0.10",
         "name": "手机应用",
         "symbol": "apps.iphone",
         "description": "经 adb 扫描连着的安卓手机上装的全部应用：包名、安装包与数据大小，再一屏一屏读出应用名与图标；点一下把包名交给 APK 扫描或数据导出接着处理。",
@@ -51,16 +51,16 @@
       "path": "extensions/android-apps",
       "bundle": {
         "path": "extensions/android-apps/dist/extension.js",
-        "sha256": "79f777d2df50be4a4a2ecbbda3181789a68e5e592ad4e58034ad3784c2bcefe0",
-        "byteCount": 71100
+        "sha256": "a5859415e392959767cff3185d9bcbe6e578b4c8cbb73ffef4d08cb55edec706",
+        "byteCount": 71101
       },
-      "updatedAt": "2026-11-16T09:27:59+08:00"
+      "updatedAt": "2026-11-16T09:30:26+08:00"
     },
     {
       "manifest": {
         "manifestVersion": 2,
         "id": "code-format",
-        "version": "1.0.7",
+        "version": "1.0.8",
         "name": "代码格式化",
         "symbol": "wand.and.stars",
         "description": "给 Jarvis 的 Git 加上「格式化」：文件 diff 页里工作区那一份源码，按语言交给你装好的格式化工具——clang-format、swift-format、ktfmt、google-java-format、ruff、shfmt、prettier 等，先看对比，点「写入文件」才改。",
@@ -390,16 +390,16 @@
       "path": "extensions/code-format",
       "bundle": {
         "path": "extensions/code-format/dist/extension.js",
-        "sha256": "33abfffdb032dab0414684a440a43e942eb27bdf75049fab60bc9ec73392803f",
+        "sha256": "ac5c4710eb31d79cf0b62c13987d22f74ec5690d9b82dcafa03f459942eb5fe3",
         "byteCount": 45416
       },
-      "updatedAt": "2026-11-16T09:27:59+08:00"
+      "updatedAt": "2026-11-16T09:30:26+08:00"
     },
     {
       "manifest": {
         "manifestVersion": 2,
         "id": "code-highlight",
-        "version": "1.0.6",
+        "version": "1.0.7",
         "name": "代码高亮",
         "symbol": "paintbrush.pointed",
         "description": "给 Jarvis 的 Git 加上语法高亮：文件 diff 页与 Blame 里的源码按语言切成关键字、类型、字符串、注释、函数这些记号，Jarvis 按记号上色。认得 Java、Kotlin、Swift、C / C++ / Objective-C、C#、Python、Shell、Markdown、JS / TS、JSON、YAML、CSS、HTML / XML、Go、Rust、SQL。",
@@ -430,16 +430,16 @@
       "path": "extensions/code-highlight",
       "bundle": {
         "path": "extensions/code-highlight/dist/extension.js",
-        "sha256": "4f36d4f28dfb16ae484ce58ee54e3f8ebc1256db306003a11806ea9b0026320c",
+        "sha256": "b0586fa7f851d5f168528e970c096180503d178b96ee8a7293b22a5292ec40ab",
         "byteCount": 67651
       },
-      "updatedAt": "2026-11-16T09:27:59+08:00"
+      "updatedAt": "2026-11-16T09:30:26+08:00"
     },
     {
       "manifest": {
         "manifestVersion": 2,
         "id": "file-convert",
-        "version": "1.0.2",
+        "version": "1.0.3",
         "name": "文件转换",
         "symbol": "arrow.triangle.2.circlepath",
         "description": "在 Jarvis「文件」里转换文件格式：长按图像、音频、视频、文本或办公文档，转盘上的「格式转换」向外展开一圈此刻转得了的格式，选一个就转，产物放回当前文件夹。用 macOS 自带的工具，装了 FFmpeg、ImageMagick、pandoc、LibreOffice 时转得更多。",
@@ -1710,16 +1710,16 @@
       "path": "extensions/file-convert",
       "bundle": {
         "path": "extensions/file-convert/dist/extension.js",
-        "sha256": "9d52d4781f9625f7e8b869fe7fe747d19eee2887f7c2945a7be4621b758d141f",
+        "sha256": "70a7e5cde1e2d88ea8137c0c7386e7e2a83f3706a8de3f315abad9726bf19940",
         "byteCount": 60213
       },
-      "updatedAt": "2026-11-16T09:27:59+08:00"
+      "updatedAt": "2026-11-16T09:30:26+08:00"
     },
     {
       "manifest": {
         "manifestVersion": 2,
         "id": "github-project",
-        "version": "1.4.1",
+        "version": "1.4.2",
         "name": "GitHub 项目",
         "symbol": "tablecells",
         "description": "给 Jarvis「项目」接上 GitHub Projects v2：读 Project 的字段、条目、迭代与 Issue 的父子 / 依赖关系，把你在需求、迭代、缺陷页上的修改写回 GitHub。页面与规则由 Jarvis 画，它只负责读写数据。",
@@ -1793,16 +1793,16 @@
       "path": "extensions/github-project",
       "bundle": {
         "path": "extensions/github-project/dist/extension.js",
-        "sha256": "eb0aea006c0896ecee5ff4691236fb554814bf06695e8fbf11e47ab338008875",
+        "sha256": "5b60486f7607764726b72539c0f0692963bd527b33d23f3577a5896134b2bcff",
         "byteCount": 106036
       },
-      "updatedAt": "2026-11-16T09:27:59+08:00"
+      "updatedAt": "2026-11-16T09:30:26+08:00"
     },
     {
       "manifest": {
         "manifestVersion": 2,
         "id": "http-status",
-        "version": "1.0.13",
+        "version": "1.0.14",
         "name": "HTTP 状态码",
         "symbol": "number.circle",
         "description": "输入状态码或关键词，给出这个码的读法、语义、常见成因、怎么处理、相关的码与 RFC 出处。/http 404 或 ⌥⌘/（从剪贴板里抓码）的结果贴着指针原地弹出；也能在工作区窗口里开一枚标签。62 个标准码与 12 个常见非标准码都编在扩展里，不联网。",
@@ -1934,16 +1934,16 @@
       "path": "extensions/http-status",
       "bundle": {
         "path": "extensions/http-status/dist/extension.js",
-        "sha256": "dbf7213d9f14ec322ff7a0cf8064ae2eb8f03ada26832b33c11fc7ca2dbf66fc",
+        "sha256": "364875db1d353b9aa79d220395000d2dc2edc4582e37d87c40d4f513b6c7f9fd",
         "byteCount": 131442
       },
-      "updatedAt": "2026-11-16T09:27:59+08:00"
+      "updatedAt": "2026-11-16T09:30:26+08:00"
     },
     {
       "manifest": {
         "manifestVersion": 2,
         "id": "input-source",
-        "version": "1.0.2",
+        "version": "1.0.3",
         "name": "输入法切换",
         "symbol": "keyboard",
         "description": "切到哪个应用，就自动换成你给它定的输入法：写代码的地方用 ABC，聊天的地方用拼音；网站也能单独定，比所在的浏览器优先。无规则的应用可以不动、记住上次用的，或者换成默认输入法。规则在菜单栏图标里给此刻的应用选一下就定了；换过去的那一下，在屏幕中间偏下或悬浮球旁闪一下告诉你换成了什么。只在切换应用的那一刻做事，空闲不占 CPU。",
@@ -2105,26 +2105,26 @@
       "path": "extensions/input-source",
       "bundle": {
         "path": "extensions/input-source/dist/extension.js",
-        "sha256": "9b51bbb2cb435a77255c2b134f2e90687e632ee86ed691b35f444b75c1519da0",
-        "byteCount": 105008
+        "sha256": "4ddfab4f570976a6528503f06b59840a0326712659fb5cbbd1dff1aedafcf91e",
+        "byteCount": 105322
       },
-      "updatedAt": "2026-11-16T09:27:59+08:00"
+      "updatedAt": "2026-11-16T09:30:26+08:00"
     },
     {
       "manifest": {
         "manifestVersion": 2,
         "id": "logcat",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "name": "Logcat",
         "symbol": "iphone.gen3",
-        "description": "经 adb 实时看连着的安卓手机或模拟器的日志：默认留最近 1 万行（可调），按级别、标签、正文与进程过滤，在显示出来的行里搜索。一秒上千行也不卡——日志由 Jarvis 直接画，正文不经过扩展。",
+        "description": "经 adb 实时看连着的安卓手机或模拟器的日志：默认留最近 1 万行（可调），按进程、级别过滤，再用筛选 chip 加标签、排除标签、正文与整行正则，在显示出来的行里搜索。一秒上千行也不卡——日志由 Jarvis 直接画，正文不经过扩展。",
         "author": {
           "name": "fusionseek",
           "github": "fusionseek"
         },
         "main": "dist/extension.js",
-        "sdk": "^2.17.0",
-        "minimumJarvisVersion": "3.3.7",
+        "sdk": "^2.18.0",
+        "minimumJarvisVersion": "3.3.8",
         "capabilities": [
           {
             "id": "android.apps.read",
@@ -2152,7 +2152,7 @@
             ]
           },
           "window": {
-            "subtitle": "在窗口里实时看手机日志：设备、进程、级别、标签、搜索",
+            "subtitle": "在窗口里实时看手机日志：设备、进程、级别、筛选 chip、搜索",
             "keywords": [
               "android",
               "adb",
@@ -2209,8 +2209,8 @@
       "path": "extensions/logcat",
       "bundle": {
         "path": "extensions/logcat/dist/extension.js",
-        "sha256": "a12bc9df1f87757cf676c173632ffa6ade57e29910cf5cb633f15c8697da883b",
-        "byteCount": 73029
+        "sha256": "f48b50c5334ad2f84eb57c4b2bd1f6bda9794764216a90560cd74c1ef1bd0e83",
+        "byteCount": 74209
       },
       "updatedAt": "2026-11-16T09:27:59+08:00"
     },
@@ -2218,7 +2218,7 @@
       "manifest": {
         "manifestVersion": 2,
         "id": "mac-apps",
-        "version": "1.0.8",
+        "version": "1.0.9",
         "name": "应用",
         "symbol": "square.grid.3x3",
         "description": "让 Jarvis 的全局搜索认得这台 Mac 上的应用：打字时结果里出现应用，输入 app 空格看按组排开的图标网格，按住图标进编辑态移到废纸篓、右键在访达中显示。工具箱里这一页是它的显示设置：分组、排序、搜索结果里出几条、要不要系统应用。",
@@ -2263,16 +2263,16 @@
       "path": "extensions/mac-apps",
       "bundle": {
         "path": "extensions/mac-apps/dist/extension.js",
-        "sha256": "174d68e31a47900b0bf9ced70954d20f01fb25d473bd4fbbd6cd12cc84d978de",
+        "sha256": "0bd73720d9f826794b8f2362f03b43343957479501f14de5690465bf1bc2b3df",
         "byteCount": 48672
       },
-      "updatedAt": "2026-11-16T09:27:59+08:00"
+      "updatedAt": "2026-11-16T09:30:26+08:00"
     },
     {
       "manifest": {
         "manifestVersion": 2,
         "id": "media-info",
-        "version": "1.0.2",
+        "version": "1.0.3",
         "name": "媒体信息",
         "symbol": "film",
         "description": "在 Jarvis「文件」的详情里读出影音文件的技术信息：容器与编码、码率、分辨率、帧率、HDR、声道与采样率、字幕与章节，排法照 MediaInfo。用你装好的 MediaInfo 命令行读，没装时用 ffprobe。",
@@ -2440,16 +2440,16 @@
       "path": "extensions/media-info",
       "bundle": {
         "path": "extensions/media-info/dist/extension.js",
-        "sha256": "2268ab0c76085d89c90048c54250bf3cfe02ed1d98c7034bfcdc03d020fb61a4",
+        "sha256": "1f93772237f02c6ac5a301195d82b7fcfa25dc2869d9b44ba93bdf6462ae14a3",
         "byteCount": 85362
       },
-      "updatedAt": "2026-11-16T09:27:59+08:00"
+      "updatedAt": "2026-11-16T09:30:26+08:00"
     },
     {
       "manifest": {
         "manifestVersion": 2,
         "id": "menubar",
-        "version": "1.2.0",
+        "version": "1.2.1",
         "name": "菜单栏管理",
         "symbol": "menubar.rectangle",
         "description": "把用不着的菜单栏图标收起来：点一下「‹」、点菜单栏空白处、悬停或在上面滚动就露出来，指针离开一会儿自己收回；也可以不动菜单栏，在「‹」下面弹一条副栏，点副栏里的图标就替你点开它。被刘海挡住的放进副栏。在工具箱页里把图标拖到另一段，就替你在菜单栏里挪过去。菜单栏没变时 Jarvis 不去读它，空闲不占 CPU。",
@@ -2625,8 +2625,8 @@
       "path": "extensions/menubar",
       "bundle": {
         "path": "extensions/menubar/dist/extension.js",
-        "sha256": "e43f1e1d9eb0783e53d2dd08f74a5833d80a843ee89d0725f5de4835e2115b51",
-        "byteCount": 78711
+        "sha256": "3f3bba02aaafbda5070991a903a497e05404f586a5592cc522ae1bfe80126ff7",
+        "byteCount": 79025
       },
       "updatedAt": "2026-11-16T09:27:59+08:00"
     },
@@ -2634,7 +2634,7 @@
       "manifest": {
         "manifestVersion": 2,
         "id": "mole-clean",
-        "version": "1.0.13",
+        "version": "1.0.14",
         "name": "Mole 深度清理",
         "symbol": "bubbles.and.sparkles",
         "description": "给 Jarvis 清理换一台更深的引擎：开着时，晃球、/clean 与工具箱清理改走你装好的 Mole（mo clean），覆盖浏览器、开发工具、云盘、已卸载应用残留等更多类别，并读 Mole 的操作日志逐项显示正在删什么。没装 mo 时可以一键在终端里安装。",
@@ -2749,16 +2749,16 @@
       "path": "extensions/mole-clean",
       "bundle": {
         "path": "extensions/mole-clean/dist/extension.js",
-        "sha256": "83dea5786641671e3a88503d76908d947dc21f99686b9c70928dec20ce1d40cd",
+        "sha256": "ce5b31f76aafb86834b61c486888febe8c884f5032184dfb1046ceba1d2b1e1a",
         "byteCount": 65491
       },
-      "updatedAt": "2026-11-16T09:27:59+08:00"
+      "updatedAt": "2026-11-16T09:30:26+08:00"
     },
     {
       "manifest": {
         "manifestVersion": 2,
         "id": "proxy",
-        "version": "1.0.5",
+        "version": "1.0.6",
         "name": "代理",
         "symbol": "network",
         "description": "用你自己装的 sing-box 跑你的订阅：菜单栏随手开关、切节点与策略组，系统代理或增强模式（TUN）接管整机网络；能导入 Surge 配置的规则，给正在看的网页一键加规则，悬浮球上看有效流量与成败。认 SS、VMess、VLESS（含 REALITY）、Trojan、Hysteria2、TUIC、AnyTLS 与 sing-box JSON。",
@@ -3109,16 +3109,16 @@
       "path": "extensions/proxy",
       "bundle": {
         "path": "extensions/proxy/dist/extension.js",
-        "sha256": "c414ba251734070bc89e1da2e9bbcaacdf77a1fdebd03f5e7f88a160074be62d",
-        "byteCount": 350398
+        "sha256": "641b1dc4da601f28155a261613074dc73d45950a4ed4da59e3ae9269a3c59cb9",
+        "byteCount": 350712
       },
-      "updatedAt": "2026-11-16T09:27:59+08:00"
+      "updatedAt": "2026-11-16T09:30:26+08:00"
     },
     {
       "manifest": {
         "manifestVersion": 2,
         "id": "send-to-phone",
-        "version": "2.0.13",
+        "version": "2.0.14",
         "name": "发到手机",
         "symbol": "iphone.and.arrow.forward",
         "description": "读一次剪贴板，经 Jarvis 快传把文字或链接推到已配对的手机上；快传没开时给一颗按钮替你打开，发完在 Inbox 留一条消息。/phone 后面跟一段字，不开面板直接发。",
@@ -3201,16 +3201,16 @@
       "path": "extensions/send-to-phone",
       "bundle": {
         "path": "extensions/send-to-phone/dist/extension.js",
-        "sha256": "47d30f8fd7beb8fa304f54bba82e0ed9a62cd0b3931763753a7989c878bff129",
+        "sha256": "dfd5cc27ceb232fe2e41046245e4faa4911eb34f51a3126afd544128651cf27b",
         "byteCount": 50479
       },
-      "updatedAt": "2026-11-16T09:27:59+08:00"
+      "updatedAt": "2026-11-16T09:30:26+08:00"
     },
     {
       "manifest": {
         "manifestVersion": 2,
         "id": "tinypng",
-        "version": "1.0.1",
+        "version": "1.0.2",
         "name": "TinyPNG",
         "symbol": "leaf",
         "description": "在「文件」里长按 PNG / JPEG / WebP / AVIF，转盘上的「TinyPNG」把图交给 TinyPNG 压缩，压好的放回当前文件夹；要填 TinyPNG 的 API key。",
@@ -3272,16 +3272,16 @@
       "path": "extensions/tinypng",
       "bundle": {
         "path": "extensions/tinypng/dist/extension.js",
-        "sha256": "ca3fd39a02e62e0f77c27ecdf01493766e0595ef079e09887b8a2d6679045277",
+        "sha256": "295cded67fb1f68356cea1ff6a9406286fe48ea245468eacb8b06b348165b133",
         "byteCount": 48667
       },
-      "updatedAt": "2026-11-16T09:27:59+08:00"
+      "updatedAt": "2026-11-16T09:30:26+08:00"
     },
     {
       "manifest": {
         "manifestVersion": 2,
         "id": "translation",
-        "version": "1.0.13",
+        "version": "1.0.14",
         "name": "截屏翻译",
         "symbol": "translate",
         "description": "按一下快捷键框选屏幕上任意一块，Vision 识别文字、合并段落、检测语言，再经 Google 翻译；译文就贴着选区原地弹出。框到的是一个词时，译文下面还有读音与按词性分行的全部词义。也能翻译剪贴板里的文字或图片，或 /translate 后面跟的一段字。免费端点无需 key，填了 API key 走官方接口。",
@@ -3511,10 +3511,10 @@
       "path": "extensions/translation",
       "bundle": {
         "path": "extensions/translation/dist/extension.js",
-        "sha256": "ada4362448f35d3aa9a55f945e1a880ba994cdc1fedfff0b9f93de88cca2db9b",
+        "sha256": "6d3c4dfc6799edb0d47b0af8a62b8fe4fedf2bc6248e65bed1a2a22df60ce57f",
         "byteCount": 95708
       },
-      "updatedAt": "2026-11-16T09:27:59+08:00"
+      "updatedAt": "2026-11-16T09:30:26+08:00"
     }
   ]
 }

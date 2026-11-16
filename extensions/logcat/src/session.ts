@@ -24,8 +24,22 @@ import {
   type Surface,
   type Unsubscribe,
 } from "@fusionseek/jarvis-extension-sdk";
-import { allProcesses, belongsTo, bufferLinesFrom, chooseSerial, defaultBufferLines, describeError, devicePollMs, processPollMs, trackPids } from "./model.js";
-import { levelOrder } from "./query.js";
+import {
+  addFilter,
+  allProcesses,
+  belongsTo,
+  bufferLinesFrom,
+  chooseSerial,
+  defaultBufferLines,
+  describeError,
+  devicePollMs,
+  levelOrder,
+  processPollMs,
+  trackPids,
+  updateFilter,
+  type ActiveFilter,
+  type FilterKind,
+} from "./model.js";
 
 /** 两项都要：列设备与进程（`android.apps.read`）、开日志流（`android.logcat.read`）。 */
 export const requiredCapabilities: CapabilityID[] = ["android.apps.read", "android.logcat.read"];
@@ -65,8 +79,8 @@ export class Session {
   trackedPids: number[] = [];
   /** 级别 chip 选着的那几档。 */
   levels: LogLevelLetter[] = [...levelOrder];
-  /** 过滤框里的字。 */
-  query = "";
+  /** 已加的筛选 chip（「添加筛选」加进来的，先后 = 加进来的先后）。只在这个会话的内存里：关掉页面再开回到没有筛选。 */
+  filters: ActiveFilter[] = [];
   /** 查找框里的字。 */
   search = "";
   /** 留几行（偏好 `bufferLines`）。 */
@@ -371,7 +385,7 @@ export class Session {
   }
 
   /**
-   * 进程下拉换了一项：「全部进程」清掉；选一个就从此刻的进程表里记下它的 pid，之后每 5 s 跟一次。
+   * 进程 chip 换了一项：「全部进程」清掉；选一个就从此刻的进程表里记下它的 pid，之后每 5 s 跟一次。
    * @param name 进程名；空串 = 全部进程。
    */
   selectProcess(name: string): void {
@@ -400,8 +414,31 @@ export class Session {
     jarvis.ui.update();
   }
 
-  setQuery(text: string): void {
-    this.query = text;
+  /**
+   * 「添加筛选」加一枚（空着，不限任何东西；每种至多一枚）。
+   * @param kind 那一种。
+   */
+  addFilter(kind: FilterKind): void {
+    this.filters = addFilter(this.filters, kind);
+    jarvis.ui.update();
+  }
+
+  /**
+   * 一枚筛选的弹层点了「确定」：标签类交回数组、文字类交回字符串。
+   * @param kind 那一种。
+   * @param value 新的取值。
+   */
+  updateFilter(kind: FilterKind, value: unknown): void {
+    this.filters = updateFilter(this.filters, kind, value);
+    jarvis.ui.update();
+  }
+
+  /**
+   * 点了一枚筛选的 ×：它的条件一起去掉。
+   * @param kind 那一种。
+   */
+  removeFilter(kind: FilterKind): void {
+    this.filters = this.filters.filter((filter) => filter.kind !== kind);
     jarvis.ui.update();
   }
 

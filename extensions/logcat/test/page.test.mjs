@@ -111,32 +111,85 @@ test("刷新：关掉旧流再开一条；清空只清 Jarvis 里那一份", asy
   assert.equal(phone.openStreams.length, 1, "同一时刻只占一条");
 });
 
-test("级别 chip、过滤框、查找框 → logView 的条件；至少留一档级别", async () => {
+test("级别 chip、查找框 → logView 的条件；至少留一档级别", async () => {
   reset([{ serial: "P8", name: "Pixel 8" }]);
   await activate();
   for (const level of ["V", "D", "I"]) await fire(`level-${level}`, "press");
   assert.deepEqual(logView().props.filter, { levels: ["W", "E", "F"] });
-  await fire("filter", "change", "tag:OkHttp -tag:chatty level:E /time.*out/");
-  assert.deepEqual(logView().props.filter, { levels: ["E", "F"], tags: ["OkHttp"], excludeTags: ["chatty"], text: "time.*out", regex: true });
-  await fire("filter", "change", "level:loud");
-  assert.match(byKey("problems").props.text, /不认识的级别/);
   await fire("search", "change", "Socket");
   assert.deepEqual(logView().props.search, { query: "Socket" });
   for (const level of ["W", "E", "F"]) await fire(`level-${level}`, "press");
   assert.equal(byKey("level-F").props.selected, true, "最后一档关不掉");
   // 复位：这个会话后面的测试还要用。
   for (const level of ["V", "D", "I", "W", "E"]) await fire(`level-${level}`, "press");
-  await fire("filter", "change", "");
   await fire("search", "change", "");
+  assert.equal(logView().props.filter, undefined);
+});
+
+test("筛选一行：进程 chip 一直在、没有 ×；「添加筛选」列出四种，加一枚就少一项", async () => {
+  reset([{ serial: "P8", name: "Pixel 8" }]);
+  await activate();
+  const row = byKey("row-filters");
+  assert.equal(row.props.wrap, true, "这一行折行");
+  assert.deepEqual(row.children.map((child) => child.key), ["process", "add-filter"]);
+  const chip = byKey("process");
+  assert.equal(chip.kind, "filter");
+  assert.equal(chip.props.mode, "single");
+  assert.equal(chip.on.remove, undefined, "进程是固定的筛选器");
+  assert.deepEqual(byKey("add-filter").props.options.map((option) => option.title), ["标签", "排除标签", "正文包含", "正则"]);
+  await fire("add-filter", "add", "tags");
+  assert.deepEqual(byKey("row-filters").children.map((child) => child.key), ["process", "add-filter", "filter-tags"]);
+  assert.deepEqual(byKey("add-filter").props.options.map((option) => option.value), ["excludeTags", "text", "lineRegex"]);
+  assert.equal(logView().props.filter, undefined, "刚加进来、还没勾：不限任何东西");
+  await fire("filter-tags", "remove");
+  assert.equal(byKey("filter-tags"), undefined);
+});
+
+test("标签 chip：候选交给宿主从这条流里数，勾下的值进 logView.filter.tags；移除时条件一起去掉", async () => {
+  reset([{ serial: "P8", name: "Pixel 8" }]);
+  await activate();
+  await fire("add-filter", "add", "tags");
+  const tags = byKey("filter-tags");
+  assert.equal(tags.props.mode, "multiple");
+  assert.deepEqual(tags.props.optionsFrom, { stream: latestStream().stream, field: "tag" });
+  assert.equal(tags.props.allowsCustom, true);
+  assert.equal(tags.props.options, undefined, "扩展手里没有候选");
+  await fire("filter-tags", "change", ["OkHttp", "ActivityManager"]);
+  assert.deepEqual(logView().props.filter, { tags: ["OkHttp", "ActivityManager"] });
+  assert.deepEqual(byKey("filter-tags").props.value, ["OkHttp", "ActivityManager"]);
+  await fire("add-filter", "add", "excludeTags");
+  await fire("filter-excludeTags", "change", ["chatty"]);
+  assert.deepEqual(logView().props.filter, { tags: ["OkHttp", "ActivityManager"], excludeTags: ["chatty"] });
+  await fire("filter-tags", "remove");
+  await fire("filter-excludeTags", "remove");
+  assert.equal(logView().props.filter, undefined);
+});
+
+test("正文与正则 chip：一行输入；正则是整行（lineRegex），正文只看正文（text）", async () => {
+  reset([{ serial: "P8", name: "Pixel 8" }]);
+  await activate();
+  await fire("add-filter", "add", "lineRegex");
+  await fire("add-filter", "add", "text");
+  const regex = byKey("filter-lineRegex");
+  assert.equal(regex.props.mode, "text");
+  assert.equal(regex.props.syntax, "regex");
+  assert.equal(byKey("filter-text").props.syntax, undefined);
+  await fire("filter-lineRegex", "change", "time.*out");
+  await fire("filter-text", "change", "Socket");
+  assert.deepEqual(logView().props.filter, { lineRegex: "time.*out", text: "Socket" });
+  assert.equal(byKey("filter-lineRegex").props.value, "time.*out");
+  assert.deepEqual(byKey("add-filter").props.options.map((option) => option.value), ["tags", "excludeTags"]);
+  await fire("filter-lineRegex", "remove");
+  await fire("filter-text", "remove");
   assert.equal(logView().props.filter, undefined);
 });
 
 test("选进程：只看它与它的子进程；崩溃重启换了 pid，之前的 pid 仍在条件里；选回全部进程清掉", async () => {
   reset([{ serial: "P8", name: "Pixel 8", processes: [proc(1, "init", false), proc(4321, "com.chat"), proc(4400, "com.chat:push"), proc(5000, "com.other")] }]);
   await activate();
-  const picker = byKey("process");
-  assert.deepEqual(picker.props.options.slice(0, 4).map((option) => option.value), ["", "com.chat", "com.chat:push", "com.other"]);
-  assert.equal(picker.props.searchable, true);
+  const chip = byKey("process");
+  assert.equal(chip.kind, "filter", "进程是一枚筛选 chip（单选、宿主给搜索框）");
+  assert.deepEqual(chip.props.options.slice(0, 4).map((option) => option.value), ["", "com.chat", "com.chat:push", "com.other"]);
   await fire("process", "change", "com.chat");
   assert.deepEqual(logView().props.filter, { pids: [4321, 4400] });
   phone.devices[0].processes = [proc(1, "init", false), proc(6100, "com.chat"), proc(5000, "com.other")];
@@ -250,12 +303,13 @@ test("空态：未找到 adb / 没有设备 / 未授权调试 / 离线，各说�
   assert.equal(latestStream().serial, "EMU", "允许了调试之后自己接上");
 });
 
-test("工具箱面板：同一组控件排成三行、日志区在最后；多一颗「在窗口中打开」，没有页头", async () => {
+test("工具箱面板：同一组控件排成四行（筛选一行折行）、日志区在最后；多一颗「在窗口中打开」，没有页头", async () => {
   reset([{ serial: "P8", name: "Pixel 8" }]);
   await activate({ surface: "toolbox" });
   assert.equal(host.find((node) => node.kind === "header"), undefined);
-  assert.deepEqual(host.latest.children.map((child) => child.key), ["row-target", "row-levels", "row-text", "log"]);
-  for (const key of ["device", "process", "refresh", "clear", "lines", "filter", "search", "level-V"]) assert.ok(byKey(key), `面板里有 ${key}`);
+  assert.deepEqual(host.latest.children.map((child) => child.key), ["row-target", "row-filters", "row-levels", "row-text", "log"]);
+  for (const key of ["device", "process", "add-filter", "refresh", "clear", "lines", "search", "level-V"]) assert.ok(byKey(key), `面板里有 ${key}`);
+  assert.equal(byKey("filter"), undefined, "过滤框退役了：它能写的每一样都有了 chip");
   await fire("window", "press");
   assert.ok(host.invocations.some((request) => request.namespace === "window" && request.method === "open"));
 });

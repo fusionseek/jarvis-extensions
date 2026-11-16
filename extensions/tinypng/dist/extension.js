@@ -1,4 +1,4 @@
-// jarvis-extension bundle · tinypng@1.0.1 · sdk 2.17.0 · 由 scripts/build-extension.mjs 生成，请勿手改
+// jarvis-extension bundle · tinypng@1.0.2 · sdk 2.18.0 · 由 scripts/build-extension.mjs 生成，请勿手改
 "use strict";
 (() => {
   // sdk/src/capabilities.ts
@@ -108,7 +108,7 @@
   };
 
   // sdk/src/index.ts
-  var sdkVersion = "2.17.0";
+  var sdkVersion = "2.18.0";
   var Cancellation = class {
     constructor() {
       this.listeners = [];

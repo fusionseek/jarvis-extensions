@@ -1,9 +1,14 @@
 /**
- * 页面上那几个决定的纯函数：挑哪台设备、进程下拉里列什么、选中的进程此刻对应哪些 pid、条件怎么拼给 `logView`、状态行怎么说。
+ * 页面上那几个决定的纯函数：挑哪台设备、进程 chip 里列什么、选中的进程此刻对应哪些 pid、筛选 chip 怎么拼给 `logView`、状态行怎么说。
  * 不碰宿主、不碰定时器，单测直接调。
  */
 import type { AndroidDevice, AndroidProcess, LogLevelLetter, LogViewFilter } from "@fusionseek/jarvis-extension-sdk";
-import { levelOrder, levelsFrom, parseQuery } from "./query.js";
+
+/** 级别从低到高（chip 的先后）。 */
+export const levelOrder: readonly LogLevelLetter[] = ["V", "D", "I", "W", "E", "F"];
+
+/** 宿主的上限（`logView.filter`）：标签各 ≤ 16 个、正文与正则 ≤ 200 字。 */
+export const limits = { tags: 16, text: 200 } as const;
 
 /** 设备轮询的间隔：拔插要在几秒内看得见；一次 `adb devices -l` 不到 50 ms，每 3 秒一次不占什么。 */
 export const devicePollMs = 3000;
@@ -136,56 +141,129 @@ export function processOptions(processes: readonly AndroidProcess[] | null, sele
   return options;
 }
 
+// ── 筛选 ────────────────────────────────────────────────────────────────
+
+/**
+ * 「添加筛选」里能加的几种（1.0.0 过滤框能写的那几样，各成一枚 chip）。进程不在这里：它是一直在的那一枚（不能移除）；
+ * 级别也不在：六颗 chip 一按就切，比收进弹层快。
+ */
+export type FilterKind = "tags" | "excludeTags" | "text" | "lineRegex";
+
+/** 已加进来的一枚筛选。刚加进来还没填的不限任何东西。 */
+export type ActiveFilter = TagFilter | TextFilter;
+/** 标签类：多选。 */
+export interface TagFilter {
+  kind: "tags" | "excludeTags";
+  values: string[];
+}
+/** 文字类：一行输入。 */
+export interface TextFilter {
+  kind: "text" | "lineRegex";
+  text: string;
+}
+
+/**
+ * 是不是标签类（`kind` 本身是联合时 TypeScript 收不窄，借这一个判别）。
+ * @param filter 一枚筛选。
+ * @returns 是标签类。
+ */
+export function isTagFilter(filter: ActiveFilter): filter is TagFilter {
+  return "values" in filter;
+}
+
+/** 每种筛选的名字与说明（先后 = 「添加筛选」里的先后）。 */
+export const filterCatalog: readonly { kind: FilterKind; title: string; help: string }[] = [
+  { kind: "tags", title: "标签", help: "标签包含其中任意一个的行（不分大小写）；候选来自留着的这些行，也可以直接敲" },
+  { kind: "excludeTags", title: "排除标签", help: "标签包含其中任意一个的行不显示（不分大小写）" },
+  { kind: "text", title: "正文包含", help: "只看正文里包含这串字的行（不分大小写）" },
+  { kind: "lineRegex", title: "正则", help: "整行匹配：时间、进程号、级别、标签、正文一起；不分大小写" },
+];
+
+/**
+ * 「添加筛选」里此刻还能加哪几种：每种至多一枚。
+ * @param active 已加进来的。
+ * @returns 还没加的那几种（catalog 的先后）。
+ */
+export function addableFilters(active: readonly ActiveFilter[]): { value: FilterKind; title: string }[] {
+  return filterCatalog.filter((entry) => !active.some((filter) => filter.kind === entry.kind)).map((entry) => ({ value: entry.kind, title: entry.title }));
+}
+
+/**
+ * 加一枚：已经有这一种就不动（每种至多一枚），否则接在最后、空着。
+ * @param active 已加进来的。
+ * @param kind 要加的那种。
+ * @returns 新的列表。
+ */
+export function addFilter(active: readonly ActiveFilter[], kind: FilterKind): ActiveFilter[] {
+  if (active.some((filter) => filter.kind === kind)) return [...active];
+  const added: ActiveFilter = kind === "tags" || kind === "excludeTags" ? { kind, values: [] } : { kind, text: "" };
+  return [...active, added];
+}
+
+/**
+ * 改一枚的取值；没有这一枚时不动（chip 已经被移除、回调来晚了）。
+ * @param active 已加进来的。
+ * @param kind 那一种。
+ * @param value 标签类是数组、文字类是字符串；类型对不上的不动。
+ * @returns 新的列表。
+ */
+export function updateFilter(active: readonly ActiveFilter[], kind: FilterKind, value: unknown): ActiveFilter[] {
+  return active.map((filter) => {
+    if (filter.kind !== kind) return filter;
+    if (isTagFilter(filter)) {
+      return Array.isArray(value) ? { kind: filter.kind, values: value.filter((item): item is string => typeof item === "string" && item !== "") } : filter;
+    }
+    return typeof value === "string" ? { kind: filter.kind, text: value } : filter;
+  });
+}
+
 /** 拼给 `logView` 的条件，外加一句页面上要说的话。 */
 export interface BuiltFilter {
   filter: LogViewFilter | undefined;
-  /** 过滤框里写了却用不上的地方；没有为空数组。 */
+  /** 用不上的地方（标签超过上限）；没有为空数组。 */
   problems: string[];
 }
 
 /**
- * 级别 chip、过滤框、选中的进程 → `logView.filter`。
+ * 级别 chip、选中的进程、已加的筛选 → `logView.filter`。
  *
- * - 级别：chip 选着的那几档与 `level:` 给的「最低一档」取交集；交集为空时一行都不显示（用 `pids: []` 表达——宿主的 `levels` 空数组是「全部」）。
- * - 进程：选了进程就是它记住的那些 pid（可能为空：还没跑起来）；过滤框里的 `pid:` 与它取交集。
+ * - 级别：全开不写 `levels`（chip 至少留一档，见 `Session.toggleLevel`）。
+ * - 进程：选了进程就是它记住的那些 pid（可能为空：还没跑起来，宿主据此一行都不显示）。
+ * - 标签 / 排除标签：去重（不分大小写）后各取前 16 个；正文、正则各取前 200 字。空着的那几枚不限任何东西。
  * - 什么条件都没有时交回 `undefined`（不给 `filter`）。
  * @param levels chip 选着的级别。
- * @param query 过滤框里的字。
+ * @param filters 已加的筛选。
  * @param process 选中进程记住的 pid；`null` = 全部进程。
  * @returns 条件与问题。
  */
-export function buildFilter(levels: readonly LogLevelLetter[], query: string, process: readonly number[] | null): BuiltFilter {
-  const parsed = parseQuery(query);
-  const problems = [...parsed.problems];
+export function buildFilter(levels: readonly LogLevelLetter[], filters: readonly ActiveFilter[], process: readonly number[] | null): BuiltFilter {
+  const problems: string[] = [];
   const filter: LogViewFilter = {};
-  let nothing = false;
-
-  let allowed = levelOrder.filter((level) => levels.includes(level));
-  if (parsed.minimumLevel !== null) {
-    const floor = levelsFrom(parsed.minimumLevel);
-    allowed = allowed.filter((level) => floor.includes(level));
-  }
-  if (allowed.length === 0) {
-    nothing = true;
-    problems.push("级别 chip 与 level: 没有交集：一行都不显示");
-  } else if (allowed.length < levelOrder.length) {
-    filter.levels = allowed;
-  }
-
-  if (process !== null) {
-    filter.pids = parsed.pids.length > 0 ? process.filter((pid) => parsed.pids.includes(pid)) : [...process];
-  } else if (parsed.pids.length > 0) {
-    filter.pids = parsed.pids;
-  }
-  if (nothing) filter.pids = [];
-
-  if (parsed.tags.length > 0) filter.tags = parsed.tags;
-  if (parsed.excludeTags.length > 0) filter.excludeTags = parsed.excludeTags;
-  if (parsed.text !== "") {
-    filter.text = parsed.text;
-    if (parsed.regex) filter.regex = true;
+  const allowed = levelOrder.filter((level) => levels.includes(level));
+  if (allowed.length > 0 && allowed.length < levelOrder.length) filter.levels = allowed;
+  if (process !== null) filter.pids = [...process];
+  for (const active of filters) {
+    if (isTagFilter(active)) {
+      const tags = dedupe(active.values.map((value) => value.trim()).filter((value) => value !== ""));
+      if (tags.length === 0) continue;
+      if (tags.length > limits.tags) problems.push(`${active.kind === "tags" ? "标签" : "排除标签"}只取前 ${limits.tags} 个`);
+      filter[active.kind] = tags.slice(0, limits.tags);
+    } else if (active.text !== "") {
+      if (active.text.length > limits.text) problems.push(`${active.kind === "text" ? "正文条件" : "正则"}只取前 ${limits.text} 个字`);
+      filter[active.kind] = active.text.slice(0, limits.text);
+    }
   }
   return { filter: Object.keys(filter).length > 0 ? filter : undefined, problems };
+}
+
+function dedupe(values: string[]): string[] {
+  const seen = new Set<string>();
+  return values.filter((value) => {
+    const key = value.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 /**

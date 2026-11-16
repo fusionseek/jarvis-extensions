@@ -61,6 +61,11 @@ export interface StackNode extends Keyed {
   axis?: "vertical" | "horizontal";
   spacing?: StackSpacing;
   alignment?: "leading" | "center" | "trailing";
+  /**
+   * 只给横排（SDK 2.18，jarvis-mac `specs/20261116-175127-logcat-filter-chips` F-4，宿主 ≥ 3.3.8）：一行放不下时折到下一行，行距 = `spacing`；
+   * `alignment: "center"` 时一行里高矮不一的子节点竖向居中。折行的那一排里 `spacer` 不占宽——要推到右边的控件别放进折行的排。
+   */
+  wrap?: boolean;
   children: UINode[];
 }
 
@@ -283,7 +288,10 @@ export interface PickerNode extends Keyed {
   options: { value: string; title: string; detail?: string }[];
   value: string;
   label: string;
-  /** 选项多于 8 个时宿主自动给搜索框。 */
+  /**
+   * 弹层里给搜索框；选项多于 8 个时宿主自动给。宿主 ≥ 3.3.8 点开的是统一的单选列表弹层（与 `filter` 的 `single` 同一只，
+   * jarvis-mac `specs/20261116-175127-logcat-filter-chips` F-1）：按标题、说明、值包含匹配，回车选第一项。更早的宿主画系统菜单，不认它。
+   */
   searchable?: boolean;
   /**
    * `full`（默认）= 320 宽的通栏下拉；`compact` = 一枚「值 ▾」chip，挤在段标题右端或一行的两侧
@@ -629,6 +637,11 @@ export interface LogViewFilter {
   text?: string;
   /** `text` 当正则（不分大小写）。写错时这一条不生效，节点角上写「正则无效」。 */
   regex?: boolean;
+  /**
+   * 整行正则（SDK 2.18，jarvis-mac `specs/20261116-175127-logcat-filter-chips` F-5，宿主 ≥ 3.3.8）：时间、进程号、级别、标签、正文一起匹配，
+   * 不分大小写，≤ 200 字。与 `text` 取交集；切不出字段的行（`--------- beginning of main`）也参与。写错时这一条不生效，节点角上写「正则无效」。
+   */
+  lineRegex?: string;
 }
 
 /** `logView` 的搜索（SDK 2.17）：在**显示出来的**行里找，与过滤取交集；命中至多 10,000 处。 */
@@ -661,6 +674,105 @@ export interface LogViewNode extends Keyed {
   search?: LogViewSearch;
   /** 新行进来时贴底；省略为 `true`。 */
   follow?: boolean;
+}
+
+/** `filter` 的一个选项（SDK 2.18）。 */
+export interface FilterOption {
+  /** ≤ 200 字；`single` 里可以是空串（「全部」那一项）。 */
+  value: string;
+  /** 1–200 字。 */
+  title: string;
+  /** ≤ 200 字，画在标题后面（「com.example (4120) · u0_a201」）。 */
+  detail?: string;
+}
+
+/** `filter` 的候选由宿主数（SDK 2.18）：扩展拿不到候选，只拿到用户勾下的值。 */
+export interface FilterOptionsSource {
+  /** 这个会话自己的日志流句柄（`android.logcat` 交回的）；别的会话的、关掉了的当没有候选。 */
+  stream: string;
+  /** 数哪一列：本期只有标签（按此刻留着的行里出现的次数降序，至多 500 个）。 */
+  field: "tag";
+}
+
+interface FilterNodeBase extends Keyed {
+  kind: "filter";
+  /** 字段名，1–24 字：没有取值时 chip 上写它；弹层标题、读屏名也是它。 */
+  title: string;
+  /** 前置符号；省略为漏斗。 */
+  symbol?: string;
+  /** ≤ 120 字：悬停提示；`text` 的弹层里画在标题下面。 */
+  help?: string;
+  /**
+   * 挂了才有分隔线与 ×（移除这一枚）；**没挂就是固定的筛选器**（「进程」那种一直在的）。
+   * 宿主不记「加了哪些」：移除之后你在下一棵树里不再画它。
+   */
+  onRemove?: Handler;
+}
+
+/** 单选：点一项即生效并收起；多于 8 项时弹层里有搜索框。 */
+export interface SingleFilterNode extends FilterNodeBase {
+  mode: "single";
+  /** 选中项的 `value`。chip 上写那一项的 `title`。 */
+  value: string;
+  /** 1–500 项。 */
+  options: FilterOption[];
+  onChange: Handler<string>;
+}
+
+/** 多选：勾选草稿 + 「确定」（回车 = 确定）；弹层里有「清除」与搜索框。chip 上写「第一项 等」加角标。 */
+export interface MultipleFilterNode extends FilterNodeBase {
+  mode: "multiple";
+  /** 勾下的值，≤ 64 个、每个 1–200 字。 */
+  value: string[];
+  /** 候选：与 `optionsFrom` 二选一。 */
+  options?: FilterOption[];
+  /** 候选由宿主从日志流里数：与 `options` 二选一。 */
+  optionsFrom?: FilterOptionsSource;
+  /** 搜索框里敲的字可以作为一个新值勾上（不必先出现在候选里）。 */
+  allowsCustom?: boolean;
+  /** 「确定」时交回整份：原来就勾着的照原来的先后，新勾的接在后面。 */
+  onChange: Handler<string[]>;
+}
+
+/** 一行输入 + 「确定」（回车 = 确定）。空串 = 不限。 */
+export interface TextFilterNode extends FilterNodeBase {
+  mode: "text";
+  /** ≤ 200 字。chip 上写它（`regex` 写成 `/…/`）。 */
+  value: string;
+  /** `regex`：宿主编译一遍，写错时弹层里说「正则写得不对」、「确定」置灰。省略为 `plain`。 */
+  syntax?: "plain" | "regex";
+  /** ≤ 80 字。 */
+  placeholder?: string;
+  onChange: Handler<string>;
+}
+
+/**
+ * 一枚筛选 chip（SDK 2.18，jarvis-mac `specs/20261116-175127-logcat-filter-chips` F-2，宿主 ≥ 3.3.8）。
+ *
+ * 画法就是日志查看器工具栏上的那一枚：漏斗 + 摘要（多选时带计数角标），点开是同一只深色弹层。条件怎么合成归你——
+ * `onChange` 交回新值，你在下一棵树里改 `value`、改 `logView.filter`。没有子节点。
+ */
+export type FilterNode = SingleFilterNode | MultipleFilterNode | TextFilterNode;
+
+/** `filterAdd` 的一项（SDK 2.18）。 */
+export interface FilterAddOption {
+  /** 1–64 字，`onAdd` 原样交回。 */
+  value: string;
+  /** 1–40 字。 */
+  title: string;
+}
+
+/**
+ * 「添加筛选」（SDK 2.18，F-3，宿主 ≥ 3.3.8）：日志查看器的那一颗，弹层里搜索框 + 一列可加的项，回车加第一项。
+ * 宿主不记加了哪些：`onAdd` 之后你在下一棵树里多画一枚 `filter`、从 `options` 里去掉那一项。`options` 空时置灰。
+ */
+export interface FilterAddNode extends Keyed {
+  kind: "filterAdd";
+  /** 0–32 项。 */
+  options: FilterAddOption[];
+  /** ≤ 40 字，读屏用；省略为「添加筛选」。 */
+  label?: string;
+  onAdd: Handler<string>;
 }
 
 export type UINode =
@@ -703,7 +815,9 @@ export type UINode =
   | PreferenceNode
   | HeaderNode
   | LanesNode
-  | LogViewNode;
+  | LogViewNode
+  | FilterNode
+  | FilterAddNode;
 
 export type UINodeKind = UINode["kind"];
 

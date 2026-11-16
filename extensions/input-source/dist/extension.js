@@ -1,4 +1,4 @@
-// jarvis-extension bundle · input-source@1.0.2 · sdk 2.17.0 · 由 scripts/build-extension.mjs 生成，请勿手改
+// jarvis-extension bundle · input-source@1.0.3 · sdk 2.18.0 · 由 scripts/build-extension.mjs 生成，请勿手改
 "use strict";
 (() => {
   // sdk/src/capabilities.ts
@@ -124,11 +124,15 @@
     /** 分道拖排（SDK 2.16，jarvis-mac `specs/20261106-092550-menubar-arrange-from-toolbox` A-2，宿主 ≥ 3.3.7）。 */
     lanes: (props) => ({ kind: "lanes", ...props }),
     /** 画一条宿主的日志流（SDK 2.17，jarvis-mac `specs/20261115-235803-logcat-extension-log-stream` L-4，宿主 ≥ 3.3.7）。 */
-    logView: (props) => ({ kind: "logView", ...props })
+    logView: (props) => ({ kind: "logView", ...props }),
+    /** 一枚筛选 chip（SDK 2.18，jarvis-mac `specs/20261116-175127-logcat-filter-chips` F-2，宿主 ≥ 3.3.8）。 */
+    filter: (props) => ({ kind: "filter", ...props }),
+    /** 「添加筛选」（SDK 2.18，F-3，宿主 ≥ 3.3.8）。 */
+    filterAdd: (props) => ({ kind: "filterAdd", ...props })
   };
 
   // sdk/src/index.ts
-  var sdkVersion = "2.17.0";
+  var sdkVersion = "2.18.0";
   var Cancellation = class {
     constructor() {
       this.listeners = [];

@@ -1,14 +1,29 @@
 /**
- * 页面：窗口里一页（页头 + 一行控件 + 日志区），工具箱面板里同一组控件收成三行、日志区吃掉剩下的高。
+ * 页面：窗口里一页（页头 + 两行控件 + 日志区），工具箱面板里同一组控件收成四行、日志区吃掉剩下的高。
  *
  * 两面画的是同一组东西、同样的 key——换一面不该让人以为点进来的是另一个工具；差别只在排法（窗口有页头、面板没有）
  * 与面板里多一颗「在窗口中打开」（日志要宽：一行是时间、PID、TID、级别、标签、正文六列，368pt 里正文只剩一小截）。
  *
+ * 筛选一行（1.1.0）是日志查看器工具栏上那一套：最前面是一直在的「进程」chip（不能移除），接着「添加筛选」，再是加进来的几枚
+ * （标签 / 排除标签 / 正文包含 / 正则，各带 ×）。这一行折行（`wrap`）：面板 376 宽里两三枚就放不下了。
+ *
  * 根是 `stack` 不是 `scroll`：`logView` 自己滚，放进 `scroll` 宿主会拒；竖排里它吃掉剩下的高。
  */
 import { layout, ui, type LogLevelLetter, type Tint, type UINode } from "@fusionseek/jarvis-extension-sdk";
-import { allProcesses, bufferLineChoices, buildFilter, deviceIssue, isADBMissing, processOptions, statusLine } from "./model.js";
-import { levelOrder } from "./query.js";
+import {
+  addableFilters,
+  allProcesses,
+  bufferLineChoices,
+  buildFilter,
+  deviceIssue,
+  filterCatalog,
+  isADBMissing,
+  isTagFilter,
+  levelOrder,
+  processOptions,
+  statusLine,
+  type ActiveFilter,
+} from "./model.js";
 import type { Session } from "./session.js";
 
 /** 级别 chip 的色：与日志区里那一档的字同一种语义。 */
@@ -21,8 +36,6 @@ const levelHelp: Record<LogLevelLetter, string> = {
   E: "Error：错误",
   F: "Fatal / Assert：崩溃与断言",
 };
-/** 过滤框里的提示：把几种写法都露出来，用户不必翻文档。 */
-const filterPlaceholder = "tag:OkHttp -tag:chatty level:W /time.*out/ 文本";
 
 /**
  * 整页。
@@ -51,7 +64,7 @@ function renderWindow(session: Session): UINode {
     children: gate ? [] : [searchField(session), refreshButton(session), clearButton(session)],
   });
   if (gate) return ui.stack({ spacing: "loose", children: [header, gate] });
-  const built = buildFilter(session.levels, session.query, session.process === null ? null : session.trackedPids);
+  const built = buildFilter(session.levels, session.filters, session.process === null ? null : session.trackedPids);
   return ui.stack({
     spacing: "regular",
     children: [
@@ -61,8 +74,9 @@ function renderWindow(session: Session): UINode {
         axis: "horizontal",
         spacing: "tight",
         alignment: "center",
-        children: [devicePicker(session), processPicker(session), ...levelChips(session), filterField(session), linesPicker(session)],
+        children: [devicePicker(session), ...levelChips(session), ui.spacer(), linesPicker(session)],
       }),
+      filterRow(session),
       ...problemLine(built.problems),
       ...endedNote(session),
       logView(session, built.filter),
@@ -73,7 +87,7 @@ function renderWindow(session: Session): UINode {
 function renderToolbox(session: Session): UINode {
   const gate = gateScreen(session);
   if (gate) return ui.stack({ spacing: "loose", children: [gate] });
-  const built = buildFilter(session.levels, session.query, session.process === null ? null : session.trackedPids);
+  const built = buildFilter(session.levels, session.filters, session.process === null ? null : session.trackedPids);
   const status = statusLine({
     deviceName: session.deviceName,
     connected: session.connected,
@@ -93,13 +107,13 @@ function renderToolbox(session: Session): UINode {
         alignment: "center",
         children: [
           devicePicker(session),
-          processPicker(session),
           ui.spacer(),
           refreshButton(session),
           clearButton(session),
           ui.iconButton({ key: "window", symbol: "macwindow", label: "在窗口中打开：日志要宽，窗口里一行放得下全部六列", onPress: () => void session.openWindow() }),
         ],
       }),
+      filterRow(session),
       ui.stack({
         key: "row-levels",
         axis: "horizontal",
@@ -107,7 +121,7 @@ function renderToolbox(session: Session): UINode {
         alignment: "center",
         children: [...levelChips(session), ui.spacer(), linesPicker(session)],
       }),
-      ui.stack({ key: "row-text", axis: "horizontal", spacing: "tight", alignment: "center", children: [filterField(session), searchField(session)] }),
+      ui.stack({ key: "row-text", axis: "horizontal", spacing: "tight", alignment: "center", children: [searchField(session)] }),
       // 面板没有页头：只有要用户留意的状态（断开、流断了）才单列一行。
       ...(status.tint === "alert" && status.text !== null ? [ui.text({ key: "status", text: status.text, style: "footnote", tint: "alert", lines: 1 })] : []),
       ...problemLine(built.problems),
@@ -189,15 +203,67 @@ function devicePicker(session: Session): UINode {
   });
 }
 
-function processPicker(session: Session): UINode {
-  return ui.picker({
+/** 筛选一行：进程（固定）· 添加筛选 · 加进来的几枚。折行。 */
+function filterRow(session: Session): UINode {
+  return ui.stack({
+    key: "row-filters",
+    axis: "horizontal",
+    spacing: "tight",
+    alignment: "center",
+    wrap: true,
+    children: [
+      processChip(session),
+      layout.filterAdd({
+        key: "add-filter",
+        label: "添加筛选",
+        options: addableFilters(session.filters),
+        onAdd: (value) => session.addFilter(value as ActiveFilter["kind"]),
+      }),
+      ...session.filters.map((filter) => filterChip(session, filter)),
+    ],
+  });
+}
+
+/** 进程：一直在的那一枚（没有 ×）。单选、可搜，默认「全部进程」；选中的进程重启换了 pid 也继续跟着。 */
+function processChip(session: Session): UINode {
+  return layout.filter({
     key: "process",
-    layout: "compact",
-    label: "进程",
-    searchable: true,
+    title: "进程",
+    mode: "single",
+    symbol: "cpu",
+    help: "只看这个进程（含它的子进程）的日志；它重启换了 pid 也继续跟着",
     options: processOptions(session.processes, session.process),
     value: session.process ?? allProcesses,
     onChange: (value) => session.selectProcess(value),
+  });
+}
+
+/** 加进来的一枚：标签类多选（候选由宿主从留着的行里数，也可以直接敲），文字类一行输入；都带 ×。 */
+function filterChip(session: Session, filter: ActiveFilter): UINode {
+  const entry = filterCatalog.find((candidate) => candidate.kind === filter.kind)!;
+  const common = {
+    key: `filter-${filter.kind}`,
+    title: entry.title,
+    help: entry.help,
+    onRemove: () => session.removeFilter(filter.kind),
+  };
+  if (isTagFilter(filter)) {
+    const stream = session.stream;
+    return layout.filter({
+      ...common,
+      mode: "multiple",
+      value: filter.values,
+      ...(stream !== null ? { optionsFrom: { stream, field: "tag" as const } } : { options: [] }),
+      allowsCustom: true,
+      onChange: (values) => session.updateFilter(filter.kind, values),
+    });
+  }
+  return layout.filter({
+    ...common,
+    mode: "text",
+    value: filter.text,
+    ...(filter.kind === "lineRegex" ? { syntax: "regex" as const, placeholder: "time.*out" } : { placeholder: "要包含的字" }),
+    onChange: (text) => session.updateFilter(filter.kind, text),
   });
 }
 
@@ -212,10 +278,6 @@ function levelChips(session: Session): UINode[] {
       onPress: () => session.toggleLevel(level),
     }),
   );
-}
-
-function filterField(session: Session): UINode {
-  return ui.field({ key: "filter", value: session.query, placeholder: filterPlaceholder, mono: true, label: "过滤", onChange: (text) => session.setQuery(text) });
 }
 
 function searchField(session: Session): UINode {

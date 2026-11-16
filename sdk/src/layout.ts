@@ -5,9 +5,25 @@
  * 这里一个个是没有副作用的箭头函数，没用到 `layout` 的扩展打包时整块被摇掉、产物逐字节不变。
  * 与 `ui.*` 一样：只是给对象字面量加上类型推断，不做任何运行时工作。宿主在提交时逐项校验（bridge `$defs.*NodeProps`）。
  */
-import type { BarsNode, GridNode, HeaderNode, LanesNode, LogViewNode, PreferenceNode, SidebarNode, TableNode } from "./ui.js";
+import type {
+  BarsNode,
+  FilterAddNode,
+  FilterNode,
+  GridNode,
+  HeaderNode,
+  LanesNode,
+  LogViewNode,
+  MultipleFilterNode,
+  PreferenceNode,
+  SidebarNode,
+  SingleFilterNode,
+  TableNode,
+  TextFilterNode,
+} from "./ui.js";
 
 type Props<N extends { kind: string }> = Omit<N, "kind">;
+/** `Omit` 不在联合上逐支展开：`filter` 的三种 mode 各自去掉 `kind`，`mode` 才收得窄。 */
+type FilterProps = Props<SingleFilterNode> | Props<MultipleFilterNode> | Props<TextFilterNode>;
 
 export const layout = {
   /** 侧栏导航（只许做根）。 */
@@ -26,4 +42,8 @@ export const layout = {
   lanes: (props: Props<LanesNode>): LanesNode => ({ kind: "lanes", ...props }),
   /** 画一条宿主的日志流（SDK 2.17，jarvis-mac `specs/20261115-235803-logcat-extension-log-stream` L-4，宿主 ≥ 3.3.7）。 */
   logView: (props: Props<LogViewNode>): LogViewNode => ({ kind: "logView", ...props }),
+  /** 一枚筛选 chip（SDK 2.18，jarvis-mac `specs/20261116-175127-logcat-filter-chips` F-2，宿主 ≥ 3.3.8）。 */
+  filter: (props: FilterProps): FilterNode => ({ kind: "filter", ...props }) as FilterNode,
+  /** 「添加筛选」（SDK 2.18，F-3，宿主 ≥ 3.3.8）。 */
+  filterAdd: (props: Props<FilterAddNode>): FilterAddNode => ({ kind: "filterAdd", ...props }),
 } as const;

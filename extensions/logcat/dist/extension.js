@@ -1,4 +1,4 @@
-// jarvis-extension bundle · logcat@1.0.0 · sdk 2.17.0 · 由 scripts/build-extension.mjs 生成，请勿手改
+// jarvis-extension bundle · logcat@1.1.0 · sdk 2.18.0 · 由 scripts/build-extension.mjs 生成，请勿手改
 "use strict";
 (() => {
   // sdk/src/capabilities.ts
@@ -124,11 +124,15 @@
     /** 分道拖排（SDK 2.16，jarvis-mac `specs/20261106-092550-menubar-arrange-from-toolbox` A-2，宿主 ≥ 3.3.7）。 */
     lanes: (props) => ({ kind: "lanes", ...props }),
     /** 画一条宿主的日志流（SDK 2.17，jarvis-mac `specs/20261115-235803-logcat-extension-log-stream` L-4，宿主 ≥ 3.3.7）。 */
-    logView: (props) => ({ kind: "logView", ...props })
+    logView: (props) => ({ kind: "logView", ...props }),
+    /** 一枚筛选 chip（SDK 2.18，jarvis-mac `specs/20261116-175127-logcat-filter-chips` F-2，宿主 ≥ 3.3.8）。 */
+    filter: (props) => ({ kind: "filter", ...props }),
+    /** 「添加筛选」（SDK 2.18，F-3，宿主 ≥ 3.3.8）。 */
+    filterAdd: (props) => ({ kind: "filterAdd", ...props })
   };
 
   // sdk/src/index.ts
-  var sdkVersion = "2.17.0";
+  var sdkVersion = "2.18.0";
   var Cancellation = class {
     constructor() {
       this.listeners = [];
@@ -901,102 +905,9 @@
     });
   }
 
-  // extensions/logcat/src/query.ts
-  var levelOrder = ["V", "D", "I", "W", "E", "F"];
-  var limits = { tags: 16, text: 200, pids: 256 };
-  var levelWords = {
-    v: "V",
-    verbose: "V",
-    d: "D",
-    debug: "D",
-    i: "I",
-    info: "I",
-    w: "W",
-    warn: "W",
-    warning: "W",
-    e: "E",
-    error: "E",
-    f: "F",
-    fatal: "F",
-    a: "F",
-    assert: "F"
-  };
-  function parseQuery(input) {
-    const result = { tags: [], excludeTags: [], minimumLevel: null, pids: [], text: "", regex: false, problems: [] };
-    const words = [];
-    const tokens = input.trim().split(/\s+/).filter((token) => token !== "");
-    for (let index = 0; index < tokens.length; index += 1) {
-      const token = tokens[index];
-      if (token.startsWith("/") && !result.regex) {
-        let end = index;
-        while (end < tokens.length && !(tokens[end].endsWith("/") && (end > index || tokens[end].length > 1))) end += 1;
-        if (end < tokens.length) {
-          const pattern = tokens.slice(index, end + 1).join(" ").slice(1, -1);
-          if (pattern !== "") {
-            result.text = pattern;
-            result.regex = true;
-            index = end;
-            continue;
-          }
-        }
-      }
-      const lower = token.toLowerCase();
-      if (lower.startsWith("tag:") && token.length > 4) {
-        result.tags.push(token.slice(4));
-        continue;
-      }
-      if (lower.startsWith("-tag:") && token.length > 5) {
-        result.excludeTags.push(token.slice(5));
-        continue;
-      }
-      if (lower.startsWith("level:") && token.length > 6) {
-        const level = levelWords[lower.slice(6)];
-        if (level) result.minimumLevel = level;
-        else result.problems.push(`\u4E0D\u8BA4\u8BC6\u7684\u7EA7\u522B\u300C${token.slice(6)}\u300D\uFF1A\u53EA\u8BA4 V D I W E F`);
-        continue;
-      }
-      if (lower.startsWith("pid:") && token.length > 4) {
-        const pid = Number(token.slice(4));
-        if (Number.isInteger(pid) && pid > 0) result.pids.push(pid);
-        else result.problems.push(`\u300C${token}\u300D\u4E0D\u662F\u4E00\u4E2A\u8FDB\u7A0B\u53F7`);
-        continue;
-      }
-      words.push(token);
-    }
-    if (!result.regex) result.text = words.join(" ");
-    else if (words.length > 0) result.problems.push("\u6709\u6B63\u5219\u65F6\u5176\u4F59\u7684\u5B57\u4E0D\u518D\u5F53\u6B63\u6587\u6761\u4EF6");
-    result.tags = dedupe(result.tags).slice(0, limits.tags);
-    result.excludeTags = dedupe(result.excludeTags).slice(0, limits.tags);
-    result.pids = [...new Set(result.pids)].slice(0, limits.pids);
-    if (result.text.length > limits.text) {
-      result.text = result.text.slice(0, limits.text);
-      result.problems.push(`\u6B63\u6587\u6761\u4EF6\u53EA\u53D6\u524D ${limits.text} \u4E2A\u5B57`);
-    }
-    if (result.regex && !isValidRegex(result.text)) result.problems.push("\u6B63\u5219\u5199\u5F97\u4E0D\u5BF9\uFF1A\u8FD9\u4E00\u6761\u4E0D\u751F\u6548");
-    return result;
-  }
-  function levelsFrom(minimum) {
-    return levelOrder.slice(levelOrder.indexOf(minimum));
-  }
-  function dedupe(values) {
-    const seen = /* @__PURE__ */ new Set();
-    return values.filter((value) => {
-      const key = value.toLowerCase();
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  }
-  function isValidRegex(pattern) {
-    try {
-      new RegExp(pattern, "i");
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
   // extensions/logcat/src/model.ts
+  var levelOrder = ["V", "D", "I", "W", "E", "F"];
+  var limits = { tags: 16, text: 200 };
   var devicePollMs = 3e3;
   var processPollMs = 5e3;
   var maximumTrackedPids = 64;
@@ -1060,35 +971,59 @@
     }
     return options;
   }
-  function buildFilter(levels, query, process) {
-    const parsed = parseQuery(query);
-    const problems = [...parsed.problems];
+  function isTagFilter(filter) {
+    return "values" in filter;
+  }
+  var filterCatalog = [
+    { kind: "tags", title: "\u6807\u7B7E", help: "\u6807\u7B7E\u5305\u542B\u5176\u4E2D\u4EFB\u610F\u4E00\u4E2A\u7684\u884C\uFF08\u4E0D\u5206\u5927\u5C0F\u5199\uFF09\uFF1B\u5019\u9009\u6765\u81EA\u7559\u7740\u7684\u8FD9\u4E9B\u884C\uFF0C\u4E5F\u53EF\u4EE5\u76F4\u63A5\u6572" },
+    { kind: "excludeTags", title: "\u6392\u9664\u6807\u7B7E", help: "\u6807\u7B7E\u5305\u542B\u5176\u4E2D\u4EFB\u610F\u4E00\u4E2A\u7684\u884C\u4E0D\u663E\u793A\uFF08\u4E0D\u5206\u5927\u5C0F\u5199\uFF09" },
+    { kind: "text", title: "\u6B63\u6587\u5305\u542B", help: "\u53EA\u770B\u6B63\u6587\u91CC\u5305\u542B\u8FD9\u4E32\u5B57\u7684\u884C\uFF08\u4E0D\u5206\u5927\u5C0F\u5199\uFF09" },
+    { kind: "lineRegex", title: "\u6B63\u5219", help: "\u6574\u884C\u5339\u914D\uFF1A\u65F6\u95F4\u3001\u8FDB\u7A0B\u53F7\u3001\u7EA7\u522B\u3001\u6807\u7B7E\u3001\u6B63\u6587\u4E00\u8D77\uFF1B\u4E0D\u5206\u5927\u5C0F\u5199" }
+  ];
+  function addableFilters(active) {
+    return filterCatalog.filter((entry) => !active.some((filter) => filter.kind === entry.kind)).map((entry) => ({ value: entry.kind, title: entry.title }));
+  }
+  function addFilter(active, kind) {
+    if (active.some((filter) => filter.kind === kind)) return [...active];
+    const added = kind === "tags" || kind === "excludeTags" ? { kind, values: [] } : { kind, text: "" };
+    return [...active, added];
+  }
+  function updateFilter(active, kind, value) {
+    return active.map((filter) => {
+      if (filter.kind !== kind) return filter;
+      if (isTagFilter(filter)) {
+        return Array.isArray(value) ? { kind: filter.kind, values: value.filter((item) => typeof item === "string" && item !== "") } : filter;
+      }
+      return typeof value === "string" ? { kind: filter.kind, text: value } : filter;
+    });
+  }
+  function buildFilter(levels, filters, process) {
+    const problems = [];
     const filter = {};
-    let nothing = false;
-    let allowed = levelOrder.filter((level) => levels.includes(level));
-    if (parsed.minimumLevel !== null) {
-      const floor = levelsFrom(parsed.minimumLevel);
-      allowed = allowed.filter((level) => floor.includes(level));
-    }
-    if (allowed.length === 0) {
-      nothing = true;
-      problems.push("\u7EA7\u522B chip \u4E0E level: \u6CA1\u6709\u4EA4\u96C6\uFF1A\u4E00\u884C\u90FD\u4E0D\u663E\u793A");
-    } else if (allowed.length < levelOrder.length) {
-      filter.levels = allowed;
-    }
-    if (process !== null) {
-      filter.pids = parsed.pids.length > 0 ? process.filter((pid) => parsed.pids.includes(pid)) : [...process];
-    } else if (parsed.pids.length > 0) {
-      filter.pids = parsed.pids;
-    }
-    if (nothing) filter.pids = [];
-    if (parsed.tags.length > 0) filter.tags = parsed.tags;
-    if (parsed.excludeTags.length > 0) filter.excludeTags = parsed.excludeTags;
-    if (parsed.text !== "") {
-      filter.text = parsed.text;
-      if (parsed.regex) filter.regex = true;
+    const allowed = levelOrder.filter((level) => levels.includes(level));
+    if (allowed.length > 0 && allowed.length < levelOrder.length) filter.levels = allowed;
+    if (process !== null) filter.pids = [...process];
+    for (const active of filters) {
+      if (isTagFilter(active)) {
+        const tags = dedupe(active.values.map((value) => value.trim()).filter((value) => value !== ""));
+        if (tags.length === 0) continue;
+        if (tags.length > limits.tags) problems.push(`${active.kind === "tags" ? "\u6807\u7B7E" : "\u6392\u9664\u6807\u7B7E"}\u53EA\u53D6\u524D ${limits.tags} \u4E2A`);
+        filter[active.kind] = tags.slice(0, limits.tags);
+      } else if (active.text !== "") {
+        if (active.text.length > limits.text) problems.push(`${active.kind === "text" ? "\u6B63\u6587\u6761\u4EF6" : "\u6B63\u5219"}\u53EA\u53D6\u524D ${limits.text} \u4E2A\u5B57`);
+        filter[active.kind] = active.text.slice(0, limits.text);
+      }
     }
     return { filter: Object.keys(filter).length > 0 ? filter : void 0, problems };
+  }
+  function dedupe(values) {
+    const seen = /* @__PURE__ */ new Set();
+    return values.filter((value) => {
+      const key = value.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   }
   function formatRate(rate) {
     return Math.max(0, Math.round(rate)).toLocaleString("en-US");
@@ -1133,7 +1068,6 @@
     E: "Error\uFF1A\u9519\u8BEF",
     F: "Fatal / Assert\uFF1A\u5D29\u6E83\u4E0E\u65AD\u8A00"
   };
-  var filterPlaceholder = "tag:OkHttp -tag:chatty level:W /time.*out/ \u6587\u672C";
   function renderPage(session2) {
     return session2.surface === "window" ? renderWindow(session2) : renderToolbox(session2);
   }
@@ -1155,7 +1089,7 @@
       children: gate ? [] : [searchField(session2), refreshButton(session2), clearButton(session2)]
     });
     if (gate) return ui.stack({ spacing: "loose", children: [header, gate] });
-    const built = buildFilter(session2.levels, session2.query, session2.process === null ? null : session2.trackedPids);
+    const built = buildFilter(session2.levels, session2.filters, session2.process === null ? null : session2.trackedPids);
     return ui.stack({
       spacing: "regular",
       children: [
@@ -1165,8 +1099,9 @@
           axis: "horizontal",
           spacing: "tight",
           alignment: "center",
-          children: [devicePicker(session2), processPicker(session2), ...levelChips(session2), filterField(session2), linesPicker(session2)]
+          children: [devicePicker(session2), ...levelChips(session2), ui.spacer(), linesPicker(session2)]
         }),
+        filterRow(session2),
         ...problemLine(built.problems),
         ...endedNote(session2),
         logView(session2, built.filter)
@@ -1176,7 +1111,7 @@
   function renderToolbox(session2) {
     const gate = gateScreen(session2);
     if (gate) return ui.stack({ spacing: "loose", children: [gate] });
-    const built = buildFilter(session2.levels, session2.query, session2.process === null ? null : session2.trackedPids);
+    const built = buildFilter(session2.levels, session2.filters, session2.process === null ? null : session2.trackedPids);
     const status = statusLine({
       deviceName: session2.deviceName,
       connected: session2.connected,
@@ -1196,13 +1131,13 @@
           alignment: "center",
           children: [
             devicePicker(session2),
-            processPicker(session2),
             ui.spacer(),
             refreshButton(session2),
             clearButton(session2),
             ui.iconButton({ key: "window", symbol: "macwindow", label: "\u5728\u7A97\u53E3\u4E2D\u6253\u5F00\uFF1A\u65E5\u5FD7\u8981\u5BBD\uFF0C\u7A97\u53E3\u91CC\u4E00\u884C\u653E\u5F97\u4E0B\u5168\u90E8\u516D\u5217", onPress: () => void session2.openWindow() })
           ]
         }),
+        filterRow(session2),
         ui.stack({
           key: "row-levels",
           axis: "horizontal",
@@ -1210,7 +1145,7 @@
           alignment: "center",
           children: [...levelChips(session2), ui.spacer(), linesPicker(session2)]
         }),
-        ui.stack({ key: "row-text", axis: "horizontal", spacing: "tight", alignment: "center", children: [filterField(session2), searchField(session2)] }),
+        ui.stack({ key: "row-text", axis: "horizontal", spacing: "tight", alignment: "center", children: [searchField(session2)] }),
         // 面板没有页头：只有要用户留意的状态（断开、流断了）才单列一行。
         ...status.tint === "alert" && status.text !== null ? [ui.text({ key: "status", text: status.text, style: "footnote", tint: "alert", lines: 1 })] : [],
         ...problemLine(built.problems),
@@ -1279,15 +1214,62 @@
       onChange: (value) => void session2.selectDevice(value)
     });
   }
-  function processPicker(session2) {
-    return ui.picker({
+  function filterRow(session2) {
+    return ui.stack({
+      key: "row-filters",
+      axis: "horizontal",
+      spacing: "tight",
+      alignment: "center",
+      wrap: true,
+      children: [
+        processChip(session2),
+        layout.filterAdd({
+          key: "add-filter",
+          label: "\u6DFB\u52A0\u7B5B\u9009",
+          options: addableFilters(session2.filters),
+          onAdd: (value) => session2.addFilter(value)
+        }),
+        ...session2.filters.map((filter) => filterChip(session2, filter))
+      ]
+    });
+  }
+  function processChip(session2) {
+    return layout.filter({
       key: "process",
-      layout: "compact",
-      label: "\u8FDB\u7A0B",
-      searchable: true,
+      title: "\u8FDB\u7A0B",
+      mode: "single",
+      symbol: "cpu",
+      help: "\u53EA\u770B\u8FD9\u4E2A\u8FDB\u7A0B\uFF08\u542B\u5B83\u7684\u5B50\u8FDB\u7A0B\uFF09\u7684\u65E5\u5FD7\uFF1B\u5B83\u91CD\u542F\u6362\u4E86 pid \u4E5F\u7EE7\u7EED\u8DDF\u7740",
       options: processOptions(session2.processes, session2.process),
       value: session2.process ?? allProcesses,
       onChange: (value) => session2.selectProcess(value)
+    });
+  }
+  function filterChip(session2, filter) {
+    const entry = filterCatalog.find((candidate) => candidate.kind === filter.kind);
+    const common = {
+      key: `filter-${filter.kind}`,
+      title: entry.title,
+      help: entry.help,
+      onRemove: () => session2.removeFilter(filter.kind)
+    };
+    if (isTagFilter(filter)) {
+      const stream = session2.stream;
+      return layout.filter({
+        ...common,
+        mode: "multiple",
+        value: filter.values,
+        ...stream !== null ? { optionsFrom: { stream, field: "tag" } } : { options: [] },
+        allowsCustom: true,
+        onChange: (values) => session2.updateFilter(filter.kind, values)
+      });
+    }
+    return layout.filter({
+      ...common,
+      mode: "text",
+      value: filter.text,
+      ...filter.kind === "lineRegex" ? { syntax: "regex", placeholder: "time.*out" } : { placeholder: "\u8981\u5305\u542B\u7684\u5B57" },
+      onChange: (text) => session2.updateFilter(filter.kind, text)
     });
   }
   function levelChips(session2) {
@@ -1301,9 +1283,6 @@
         onPress: () => session2.toggleLevel(level)
       })
     );
-  }
-  function filterField(session2) {
-    return ui.field({ key: "filter", value: session2.query, placeholder: filterPlaceholder, mono: true, label: "\u8FC7\u6EE4", onChange: (text) => session2.setQuery(text) });
   }
   function searchField(session2) {
     return ui.search({ key: "search", value: session2.search, placeholder: "\u67E5\u627E", label: "\u5728\u663E\u793A\u51FA\u6765\u7684\u65E5\u5FD7\u91CC\u67E5\u627E", onChange: (text) => session2.setSearch(text) });
@@ -1411,8 +1390,8 @@
       this.trackedPids = [];
       /** 级别 chip 选着的那几档。 */
       this.levels = [...levelOrder];
-      /** 过滤框里的字。 */
-      this.query = "";
+      /** 已加的筛选 chip（「添加筛选」加进来的，先后 = 加进来的先后）。只在这个会话的内存里：关掉页面再开回到没有筛选。 */
+      this.filters = [];
       /** 查找框里的字。 */
       this.search = "";
       /** 留几行（偏好 `bufferLines`）。 */
@@ -1684,7 +1663,7 @@
       return selected !== null && (this.processes ?? []).some((process) => belongsTo(process.name, selected));
     }
     /**
-     * 进程下拉换了一项：「全部进程」清掉；选一个就从此刻的进程表里记下它的 pid，之后每 5 s 跟一次。
+     * 进程 chip 换了一项：「全部进程」清掉；选一个就从此刻的进程表里记下它的 pid，之后每 5 s 跟一次。
      * @param name 进程名；空串 = 全部进程。
      */
     selectProcess(name) {
@@ -1710,8 +1689,29 @@
       }
       jarvis.ui.update();
     }
-    setQuery(text) {
-      this.query = text;
+    /**
+     * 「添加筛选」加一枚（空着，不限任何东西；每种至多一枚）。
+     * @param kind 那一种。
+     */
+    addFilter(kind) {
+      this.filters = addFilter(this.filters, kind);
+      jarvis.ui.update();
+    }
+    /**
+     * 一枚筛选的弹层点了「确定」：标签类交回数组、文字类交回字符串。
+     * @param kind 那一种。
+     * @param value 新的取值。
+     */
+    updateFilter(kind, value) {
+      this.filters = updateFilter(this.filters, kind, value);
+      jarvis.ui.update();
+    }
+    /**
+     * 点了一枚筛选的 ×：它的条件一起去掉。
+     * @param kind 那一种。
+     */
+    removeFilter(kind) {
+      this.filters = this.filters.filter((filter) => filter.kind !== kind);
       jarvis.ui.update();
     }
     setSearch(text) {

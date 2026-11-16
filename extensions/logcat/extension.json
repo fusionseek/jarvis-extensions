@@ -1,17 +1,17 @@
 {
   "manifestVersion": 2,
   "id": "logcat",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "name": "Logcat",
   "symbol": "iphone.gen3",
-  "description": "经 adb 实时看连着的安卓手机或模拟器的日志：默认留最近 1 万行（可调），按级别、标签、正文与进程过滤，在显示出来的行里搜索。一秒上千行也不卡——日志由 Jarvis 直接画，正文不经过扩展。",
+  "description": "经 adb 实时看连着的安卓手机或模拟器的日志：默认留最近 1 万行（可调），按进程、级别过滤，再用筛选 chip 加标签、排除标签、正文与整行正则，在显示出来的行里搜索。一秒上千行也不卡——日志由 Jarvis 直接画，正文不经过扩展。",
   "author": {
     "name": "fusionseek",
     "github": "fusionseek"
   },
   "main": "dist/extension.js",
-  "sdk": "^2.17.0",
-  "minimumJarvisVersion": "3.3.7",
+  "sdk": "^2.18.0",
+  "minimumJarvisVersion": "3.3.8",
   "capabilities": [
     {
       "id": "android.apps.read",
@@ -28,7 +28,7 @@
       "keywords": ["android", "adb", "安卓", "crash", "崩溃", "debug", "调试", "emulator", "模拟器", "pidcat"]
     },
     "window": {
-      "subtitle": "在窗口里实时看手机日志：设备、进程、级别、标签、搜索",
+      "subtitle": "在窗口里实时看手机日志：设备、进程、级别、筛选 chip、搜索",
       "keywords": ["android", "adb", "安卓", "crash", "崩溃", "debug", "调试", "emulator", "模拟器", "pidcat"]
     },
     "settings": {
