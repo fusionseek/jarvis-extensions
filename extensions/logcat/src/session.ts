@@ -79,7 +79,7 @@ export class Session {
   trackedPids: number[] = [];
   /** 级别 chip 选着的那几档。 */
   levels: LogLevelLetter[] = [...levelOrder];
-  /** 已加的筛选 chip（「添加筛选」加进来的，先后 = 加进来的先后）。只在这个会话的内存里：关掉页面再开回到没有筛选。 */
+  /** 已加的筛选 chip（「添加筛选」加进来的，先后 = 加进来的先后）。只在内存里：离开页面再回来还在，重启后回到没有筛选。 */
   filters: ActiveFilter[] = [];
   /** 查找框里的字。 */
   search = "";

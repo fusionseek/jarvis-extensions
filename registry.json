@@ -1,9 +1,9 @@
 {
   "registryVersion": 2,
-  "generatedAt": "2026-11-16T10:10:56.785Z",
+  "generatedAt": "2026-11-16T10:30:40.458Z",
   "source": {
     "repository": "https://github.com/fusionseek/jarvis-extensions",
-    "commit": "7594a13977bbc088b618959dcd6b951cf72853bd"
+    "commit": "2e29b36d3fc25dc9628034bb2cea2bcb740a8a42"
   },
   "extensions": [
     {
@@ -54,7 +54,7 @@
         "sha256": "a5859415e392959767cff3185d9bcbe6e578b4c8cbb73ffef4d08cb55edec706",
         "byteCount": 71101
       },
-      "updatedAt": "2026-11-16T09:30:26+08:00"
+      "updatedAt": "2026-11-16T18:29:10+08:00"
     },
     {
       "manifest": {
@@ -393,7 +393,7 @@
         "sha256": "ac5c4710eb31d79cf0b62c13987d22f74ec5690d9b82dcafa03f459942eb5fe3",
         "byteCount": 45416
       },
-      "updatedAt": "2026-11-16T09:30:26+08:00"
+      "updatedAt": "2026-11-16T18:29:10+08:00"
     },
     {
       "manifest": {
@@ -433,7 +433,7 @@
         "sha256": "b0586fa7f851d5f168528e970c096180503d178b96ee8a7293b22a5292ec40ab",
         "byteCount": 67651
       },
-      "updatedAt": "2026-11-16T09:30:26+08:00"
+      "updatedAt": "2026-11-16T18:29:10+08:00"
     },
     {
       "manifest": {
@@ -1713,7 +1713,7 @@
         "sha256": "70a7e5cde1e2d88ea8137c0c7386e7e2a83f3706a8de3f315abad9726bf19940",
         "byteCount": 60213
       },
-      "updatedAt": "2026-11-16T09:30:26+08:00"
+      "updatedAt": "2026-11-16T18:29:10+08:00"
     },
     {
       "manifest": {
@@ -1796,7 +1796,7 @@
         "sha256": "5b60486f7607764726b72539c0f0692963bd527b33d23f3577a5896134b2bcff",
         "byteCount": 106036
       },
-      "updatedAt": "2026-11-16T09:30:26+08:00"
+      "updatedAt": "2026-11-16T18:29:10+08:00"
     },
     {
       "manifest": {
@@ -1937,7 +1937,7 @@
         "sha256": "364875db1d353b9aa79d220395000d2dc2edc4582e37d87c40d4f513b6c7f9fd",
         "byteCount": 131442
       },
-      "updatedAt": "2026-11-16T09:30:26+08:00"
+      "updatedAt": "2026-11-16T18:29:10+08:00"
     },
     {
       "manifest": {
@@ -2108,7 +2108,7 @@
         "sha256": "4ddfab4f570976a6528503f06b59840a0326712659fb5cbbd1dff1aedafcf91e",
         "byteCount": 105322
       },
-      "updatedAt": "2026-11-16T09:30:26+08:00"
+      "updatedAt": "2026-11-16T18:29:10+08:00"
     },
     {
       "manifest": {
@@ -2209,10 +2209,10 @@
       "path": "extensions/logcat",
       "bundle": {
         "path": "extensions/logcat/dist/extension.js",
-        "sha256": "f48b50c5334ad2f84eb57c4b2bd1f6bda9794764216a90560cd74c1ef1bd0e83",
-        "byteCount": 74209
+        "sha256": "0fafc0b5c3b071eaf7b4905c38cd39ace43cadbf5c76a331b1f6bd83e42e42c5",
+        "byteCount": 74215
       },
-      "updatedAt": "2026-11-16T09:27:59+08:00"
+      "updatedAt": "2026-11-16T18:29:10+08:00"
     },
     {
       "manifest": {
@@ -2266,7 +2266,7 @@
         "sha256": "0bd73720d9f826794b8f2362f03b43343957479501f14de5690465bf1bc2b3df",
         "byteCount": 48672
       },
-      "updatedAt": "2026-11-16T09:30:26+08:00"
+      "updatedAt": "2026-11-16T18:29:10+08:00"
     },
     {
       "manifest": {
@@ -2443,7 +2443,7 @@
         "sha256": "1f93772237f02c6ac5a301195d82b7fcfa25dc2869d9b44ba93bdf6462ae14a3",
         "byteCount": 85362
       },
-      "updatedAt": "2026-11-16T09:30:26+08:00"
+      "updatedAt": "2026-11-16T18:29:10+08:00"
     },
     {
       "manifest": {
@@ -2628,7 +2628,7 @@
         "sha256": "3f3bba02aaafbda5070991a903a497e05404f586a5592cc522ae1bfe80126ff7",
         "byteCount": 79025
       },
-      "updatedAt": "2026-11-16T09:27:59+08:00"
+      "updatedAt": "2026-11-16T18:29:10+08:00"
     },
     {
       "manifest": {
@@ -2752,7 +2752,7 @@
         "sha256": "ce5b31f76aafb86834b61c486888febe8c884f5032184dfb1046ceba1d2b1e1a",
         "byteCount": 65491
       },
-      "updatedAt": "2026-11-16T09:30:26+08:00"
+      "updatedAt": "2026-11-16T18:29:10+08:00"
     },
     {
       "manifest": {
@@ -3112,7 +3112,7 @@
         "sha256": "641b1dc4da601f28155a261613074dc73d45950a4ed4da59e3ae9269a3c59cb9",
         "byteCount": 350712
       },
-      "updatedAt": "2026-11-16T09:30:26+08:00"
+      "updatedAt": "2026-11-16T18:29:10+08:00"
     },
     {
       "manifest": {
@@ -3204,7 +3204,7 @@
         "sha256": "dfd5cc27ceb232fe2e41046245e4faa4911eb34f51a3126afd544128651cf27b",
         "byteCount": 50479
       },
-      "updatedAt": "2026-11-16T09:30:26+08:00"
+      "updatedAt": "2026-11-16T18:29:10+08:00"
     },
     {
       "manifest": {
@@ -3275,7 +3275,7 @@
         "sha256": "295cded67fb1f68356cea1ff6a9406286fe48ea245468eacb8b06b348165b133",
         "byteCount": 48667
       },
-      "updatedAt": "2026-11-16T09:30:26+08:00"
+      "updatedAt": "2026-11-16T18:29:10+08:00"
     },
     {
       "manifest": {
@@ -3514,7 +3514,7 @@
         "sha256": "6d3c4dfc6799edb0d47b0af8a62b8fe4fedf2bc6248e65bed1a2a22df60ce57f",
         "byteCount": 95708
       },
-      "updatedAt": "2026-11-16T09:30:26+08:00"
+      "updatedAt": "2026-11-16T18:29:10+08:00"
     }
   ]
 }
