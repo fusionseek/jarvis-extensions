@@ -20,7 +20,7 @@ v2 的目录**只列宿主真的做得到的**：声明得到、调不到的能�
 
 | 属性 | 值 |
 | --- | --- |
-| `sdk.version` | SDK 版本，`2.15.0` |
+| `sdk.version` | SDK 版本，`2.17.0` |
 | `host.version` / `host.channel` | 宿主版本（`CFBundleShortVersionString`）、`release` / `development` |
 | `environment` | `reduceMotion` / `reduceTransparency` / `increaseContrast` / `locale`。界面上的适配由宿主做；这里给出来是让扩展自己的逻辑也能让步 |
 
@@ -613,8 +613,8 @@ if (!data) throw new Error(errors?.[0]?.message ?? "GitHub 没有回应");
 
 ### Android 操作域（SDK 2.4）
 
-两项能力，**不是域、不入驻任何东西**：声明了就能用。宿主经**它自己的** adb 跑它写死的那几条命令（列设备、列应用与大小、
-拉安装包用 aapt2 读名字与图标），扩展只给设备序列号与包名——因此它不是 `process.run`，manifest 里没有声明对象；
+三项能力（SDK 2.17 起多一项 `android.logcat.read`），**不是域、不入驻任何东西**：声明了就能用。宿主经**它自己的** adb 跑它写死的那几条命令（列设备、列应用与大小、
+拉安装包用 aapt2 读名字与图标；SDK 2.17 起还有列进程、开日志流），扩展只给设备序列号、包名与行数——因此它不是 `process.run`，manifest 里没有声明对象；
 跑什么、带什么参数，扩展改不了一个字。adb 与 aapt2 用的是内置「APK 扫描」「数据导出」同一套工具链（设置里手填的路径优先）。
 
 #### `android.apps.read` — 读取手机上的应用
@@ -624,6 +624,7 @@ if (!data) throw new Error(errors?.[0]?.message ?? "GitHub 没有回应");
 | `android.devices()` | `[{ serial, name, state, ready }]`：adb 此刻看得见的设备，含没允许调试的。`name` 读得出型号就是型号，否则是序列号；`state` 是 `device` / `unauthorized` / `offline` / `other`；`ready` = `state === "device"` |
 | `android.apps({ serial, scope? })` | `{ apps: [{ package, system, apkBytes, dataBytes, cacheBytes }] }`。`scope` 省略为 `user`（只列用户自己装的），`all` 连同系统应用。三个大小互不重叠、加起来是这个应用占的地方；设备不报时为 `null`（不是 0） |
 | `android.appDetails({ serial, packages })` | `[{ package, label, versionName, icon, problem }]`：每个包一项，按 `package` 对上。`icon` 是宿主颁发的图片句柄（与截图、剪贴板里的图同一种 `FileHandle`）；某个包读不出时那一项 `problem` 写一句，其余照常 |
+| `android.processes({ serial })`（SDK 2.17，宿主 ≥ 3.3.7） | `[{ pid, user, name, app }]`：这台设备此刻在跑的进程。宿主跑写死的 `adb -s <serial> shell ps -A -o PID,USER,NAME`（设备的 `ps` 不认 `-A` 时退回 `ps`、按表头认列），去掉内核线程（`[kthreadd]` 这种方括号名）；`app` = 用户是应用沙箱用户（`u<N>_a<M>`）；顺序原样，排序归扩展。与上面三个共用每分钟 120 次 |
 
 `appDetails` **慢**：每个包都要把安装包拉到本机临时目录、跑一次 aapt2、读完即删，几百毫秒到几秒。规则：
 
@@ -634,7 +635,7 @@ if (!data) throw new Error(errors?.[0]?.message ?? "GitHub 没有回应");
 | 缓存 | 扩展自己按「序列号 + 包名」记在内存里；安装包大小变了再重读 | 宿主不替扩展缓存：图标句柄只在本次会话内有效 |
 | 失败 | 找不到 adb、没有 aapt2、设备中途拔掉、adb 超时 → `host.failure`，`message` 是一句人话（「未找到 adb」「没有 aapt2，读不出应用名和图标」） | 原样显示；读名字整批失败时列表照常，别连着重试 |
 | 设备 | `serial` 为空 → `invalid.argument`；不在、不是 `ready` → `host.failure` | 没允许调试的设备读不了任何东西，先画「在手机上点『允许 USB 调试』」 |
-| 限频 | 三个方法合计每分钟 ≤ 120 次 | 一次扫描是设备 1 次 + 列表 1 次 + 每屏几批；上限只挡死循环 |
+| 限频 | 四个方法（含 `processes`）合计每分钟 ≤ 120 次 | 一次扫描是设备 1 次 + 列表 1 次 + 每屏几批；「Logcat」每 3 s 问设备、每 5 s 问进程也只是 32 次；上限只挡死循环 |
 
 #### `android.tools.open` — 交给 APK 扫描 / 数据导出
 
@@ -654,6 +655,48 @@ await jarvis.android.openTool({ tool: "apkScan", package: apps[0]!.package });
 ```
 
 参考实现：[`extensions/android-apps`](../extensions/android-apps)（分批、在途一批、换设备丢旧结果、缓存按安装包大小判新旧）。
+
+#### `android.logcat.read` — 读取手机日志（中档，SDK 2.17，宿主 ≥ 3.3.7）
+
+jarvis-mac `specs/20261115-235803-logcat-extension-log-stream` L-1 / L-3 / L-5。
+`android.logcat({ serial, lines })` → `{ stream, format }`：开一条日志流。宿主跑写死的 `adb -s <serial> logcat -v threadtime -T <lines>`——
+先补上手机里最近的 `lines` 行，再接着收；宿主里只留最近 `lines` 行（环形窗口，更早的丢掉）。`stream` 是宿主颁的句柄（`logstream-` + 32 位十六进制），
+只在这个会话里有效；`format` 恒为 `"logcat-threadtime"`。
+
+**行不进扩展**：句柄交给 [`layout.logView`](07-ui-components.md) 由宿主画——日志查看器那块自绘的日志区，只画看得见的几十行；
+扩展改条件（级别、进程、标签、正文、搜索）只是交下一棵树，宿主在它留着的行上重判。这就是「一秒上千行也不卡」的全部做法：
+logcat 刷得再快，JavaScriptCore 那边也没有一点活。也因为这一条它是中档而不是高档：日志里可能有应用打出来的 token，但它们只画在用户自己的屏幕上，扩展拿不到、也就发不出去。
+
+| 规则 | 值 | 为什么 |
+| --- | --- | --- |
+| 行数 | `lines` 是 1,000…200,000 的整数（`minimumLogcatLines` / `maximumLogcatLines`），否则 `invalid.argument` | 20 万行约几十 MB 宿主内存；再多就该存成文件去日志查看器里读 |
+| 设备 | `serial` 为空 → `invalid.argument`；不在、不是 `ready`、找不到 adb → `host.failure`（「未找到 adb：在 设置 · APK 工具 里配好 platform-tools」） | 与上面三个方法同一套 |
+| 并发 | 一个会话同时至多开 4 条 | 换设备 / 刷新先关旧的；4 条是给「先开新的再关旧的」留的余量 |
+| 限频 | 每分钟 ≤ 30 次 | 刷新是用户点出来的；只挡死循环 |
+| 收摊 | 会话收摊时宿主关掉它开的每一条（SIGTERM，1 s 不退 SIGKILL） | 页面离开时自己先关更好：不占着那 4 条的名额 |
+| 重连 | **宿主不自动重连**：adb 退了（拔线、`adb kill-server`、设备重启）推一条 `ended`，之后这条流不再收、句柄还画着已有的行 | 重连是产品决定：设备回来再接、还是让用户点「重新连接」，归扩展 |
+
+#### 日志流的句柄：`jarvis.logStream`（隐式，SDK 2.17）
+
+只作用于**这个会话自己**经 `android.logcat` 拿到的句柄（别的会话、别的扩展的一律 `invalid.argument`），碰不到任何一行正文，因此不要点头——与 `panel.hold` 同一档。
+
+| 方法 | 线缆 | 说明 |
+| --- | --- | --- |
+| `clear(stream)` | `logStream.clear { stream }` | 清空宿主里这条流已留的行，接着收；**手机里的缓冲不动**（不是 `logcat -c`） |
+| `close(stream)` | `logStream.close { stream }` | 停掉 adb、丢掉缓冲；之后这个句柄在 `logView` 里画成「日志流已关闭」。关过的再关照常兑现 |
+| `observe(stream, listener)` → `Unsubscribe` | `logStream.observe { stream, token }` / `logStream.unsubscribe { token }` | `{ kind: "stats", received, retained, rate }`：至多每秒一次、变了才推（累计收到几行、此刻留着几行、近 1 s 每秒几行）；`{ kind: "ended", message }`：adb 退了，`message` 可以原样显示 |
+
+```ts
+const [phone] = (await jarvis.android.devices()).filter((device) => device.ready);
+const { stream } = await jarvis.android.logcat({ serial: phone!.serial, lines: 10_000 });
+const stop = jarvis.logStream.observe(stream, (event) => {
+  if (event.kind === "ended") showReconnect(event.message);
+});
+// render():
+layout.logView({ key: "log", stream, filter: { levels: ["W", "E", "F"], tags: ["OkHttp"] }, search: { query } });
+```
+
+参考实现：[`extensions/logcat`](../extensions/logcat)（设备与进程轮询、进程重启换 pid 照样跟着、拔掉留着日志区、回来自动重接）。
 
 ### 本机应用（SDK 2.5）
 
@@ -715,6 +758,8 @@ const { exitCode } = await handle.result;
 - `git.mutations` 按**顶层字段名**放行：一份文档里放几个变更（别名区分）可以，每一个都要声明。
 - `android.appDetails` 别一进页面就把整张表问一遍：几百个包 × 每个几秒 = 用户盯着一张空表等几分钟。只读画出来的行。
 - `android.openTool` 只交包名：内置工具用它自己选着的那台设备，连着多台手机时让用户到那边确认。
+- `android.logcat` 交回的是句柄不是行：别想着自己攒日志、自己画一张表——`table` 至多 300 行、每次重画整棵树，一秒上千行时只会卡；交给 `layout.logView`。
+- `android.logcat` 的流断了（`ended`）宿主不重连；句柄还画着已有的行。拔线之后想「回来自己接上」，自己轮询 `android.devices()`，见它重新 `ready` 再关旧开新。
 - `daemon.observe` 是这个会话的订阅：在页面里订的，页面关了就没了。要在内核死掉时发横幅，在后台会话里（菜单栏的 `start`）订。
 - `systemProxy.enable` 被拦着时**不拒绝**：先看返回值里有没有 `blocker`，别只看有没有抛错。
 - `daemon.request` 不经代理、只到 `127.0.0.1`：拿它去访问外网是走不通的，联网用 `net.fetch`。
@@ -726,3 +771,4 @@ const { exitCode } = await handle.result;
 - [`sdk/src/capabilities.ts`](../sdk/src/capabilities.ts)、`jarvis-mac/Sources/Jarvis/App/Extensions/ExtensionCapabilityHost.swift`、
   `jarvis-mac/Sources/Jarvis/Domain/GitHosting/GitHostingGraphQL.swift`（查询 / 变更的认定与放行）
 - `jarvis-mac/specs/20261028-091917-proxy-extension-menubar-daemon/spec.md`（菜单栏域、常驻进程、本机控制口、按用户填的地址联网、系统代理）
+- `jarvis-mac/specs/20261115-235803-logcat-extension-log-stream/spec.md`（手机日志流、进程清单、`logView` 节点）

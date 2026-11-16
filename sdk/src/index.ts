@@ -62,6 +62,7 @@ export type {
   InputSource,
   InputSourceSelection,
   InputSourcesEvent,
+  LogStreamEvent,
   MenuBarActionItem,
   MenuBarChart,
   MenuBarChartSeries,
@@ -102,7 +103,7 @@ export type {
 export { bridgeProtocolVersion } from "./bridge.js";
 
 /** SDK 版本。主版本必须与宿主运行时一致。 */
-export const sdkVersion = "2.16.0";
+export const sdkVersion = "2.17.0";
 
 /** 一面的实现：工具箱页面、原地弹窗或窗口标签。 */
 export interface PageDefinition {
@@ -701,6 +702,7 @@ const call = {
   inputSources: namespaced("inputSources"),
   frontmostApp: namespaced("frontmostApp"),
   hud: namespaced("hud"),
+  logStream: namespaced("logStream"),
 };
 
 const sync = {
@@ -978,6 +980,29 @@ export const jarvis: Jarvis = {
     apps: (options) => call.android("apps", options),
     appDetails: (options) => call.android("appDetails", options),
     openTool: (options) => call.android("openTool", options),
+    // SDK 2.17（jarvis-mac `specs/20261115-235803-logcat-extension-log-stream` L-1 / L-2）：行数边界、设备是否 ready 由宿主查。
+    processes: (options) => call.android("processes", options),
+    logcat: (options) => call.android("logcat", options),
+  },
+  // SDK 2.17（L-3）：句柄上的三个动作。订阅时带上是哪一条流（`{ stream, token }`），退订只带 `{ token }`——宿主按 token 找得到它。
+  logStream: {
+    clear: (stream) => call.logStream<void>("clear", { stream }),
+    close: (stream) => call.logStream<void>("close", { stream }),
+    observe: (stream, listener) => {
+      const token = runtime.token("logStream", "observe");
+      runtime.listen(token, listener as (payload: unknown) => void);
+      runtime.invoke("logStream", "observe", { stream, token }).catch((error: unknown) => {
+        runtime.forget(token);
+        runtime.log("warn", "订阅 logStream.observe 被宿主拒绝", error instanceof Error ? error.message : String(error));
+      });
+      let active = true;
+      return () => {
+        if (!active) return;
+        active = false;
+        runtime.forget(token);
+        runtime.invoke("logStream", "unsubscribe", { token }).catch(() => undefined);
+      };
+    },
   },
   // 本机应用（SDK 2.5）：不收参数，扫哪几处由宿主定。
   apps: {

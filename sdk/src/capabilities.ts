@@ -27,6 +27,7 @@ import type {
   InputSource,
   InputSourceSelection,
   InputSourcesEvent,
+  LogStreamEvent,
   MenuBarExtra,
   MenuBarExtraCapture,
   MenuBarExtrasChange,
@@ -1063,6 +1064,38 @@ export interface AndroidAppDetail {
   problem: string | null;
 }
 
+/**
+ * 手机上正在跑的一个进程（`android.processes`，SDK 2.17）。
+ *
+ * 宿主跑写死的 `adb -s <serial> shell ps -A -o PID,USER,NAME`（设备的 `ps` 不认 `-A` 时退回 `ps`、按表头认列），去掉内核线程（`[kthreadd]` 这种方括号名）。
+ * 顺序原样（多半按 pid 升序），排序归扩展。
+ */
+export interface AndroidProcess {
+  pid: number;
+  /** 进程的用户，例如 `u0_a123`、`system`、`root`。 */
+  user: string;
+  /** 进程名：应用进程是包名，多进程应用的子进程是 `包名:子进程名`。 */
+  name: string;
+  /** `user` 是应用沙箱用户（`u<N>_a<M>`）：用户能点开的那种应用进程。 */
+  app: boolean;
+}
+
+/** `android.logcat` 至少留几行。 */
+export const minimumLogcatLines = 1000;
+/** `android.logcat` 至多留几行：20 万行约几十 MB 宿主内存，再多就该存成文件去日志查看器里读了。 */
+export const maximumLogcatLines = 200_000;
+
+/**
+ * `android.logcat` 的结果（SDK 2.17）：一条宿主里的日志流。
+ *
+ * `stream` 是宿主颁的句柄（`logstream-` + 32 位十六进制），只在这个会话里有效：交给 `layout.logView` 画出来，或经 `jarvis.logStream` 清空、关掉、看统计。
+ * `format` 恒为 `"logcat-threadtime"`（列怎么切；本期只有这一种）。
+ */
+export interface AndroidLogcatStream {
+  stream: string;
+  format: "logcat-threadtime";
+}
+
 /** 内置的哪一个工具：`apkScan` = 工具箱「APK 扫描」；`dataExport` = 工具箱「数据导出」。 */
 export type AndroidTool = "apkScan" | "dataExport";
 
@@ -1075,7 +1108,7 @@ export type AndroidTool = "apkScan" | "dataExport";
 export const maximumAndroidAppDetailsPerCall = 8;
 
 /**
- * Android 操作域。宿主经**它自己的** adb 执行写死的那几条命令（列设备、列应用、读安装包），扩展只给设备序列号与包名——
+ * Android 操作域。宿主经**它自己的** adb 执行写死的那几条命令（列设备、列应用、读安装包；SDK 2.17 起还有列进程、开日志流），扩展只给设备序列号、包名与行数——
  * 因此不需要 `process.run`，也没有声明对象。找不到 adb、没有 aapt2、设备中途拔掉、adb 超时，一律以 `host.failure` 拒绝，
  * `message` 是一句可以原样显示的人话（「未找到 adb」「没有 aapt2，读不出应用名和图标」）。
  */
@@ -1098,6 +1131,39 @@ export interface AndroidAPI {
    * 打开之后这一页随之离开（前台会话 deactivate）。只该在用户按下的回调里调。每分钟 ≤ 30 次。
    */
   openTool(options: { tool: AndroidTool; package: string }): Promise<void>;
+  /**
+   * `android.apps.read`（SDK 2.17）。这台设备上此刻在跑的进程（不含内核线程）。与 `devices` / `apps` / `appDetails` 共用每分钟 120 次。
+   * 设备不在、不是 `ready` → `host.failure`；`serial` 为空 → `invalid.argument`。
+   */
+  processes(options: { serial: string }): Promise<AndroidProcess[]>;
+  /**
+   * `android.logcat.read`（SDK 2.17，宿主 ≥ 3.3.7）。开一条日志流：宿主跑写死的 `adb -s <serial> logcat -v threadtime -T <lines>`，
+   * 先补上手机里最近的 `lines` 行，再接着收；宿主里只留最近 `lines` 行（环形窗口）。**行不进扩展**：交回的只是句柄，用 `layout.logView` 画。
+   *
+   * `lines` 是 {@link minimumLogcatLines}…{@link maximumLogcatLines} 的整数，否则 `invalid.argument`。设备不在、不是 `ready`、找不到 adb → `host.failure`。
+   * 每分钟 ≤ 30 次；一个会话同时至多开 4 条（换设备、刷新先关旧的）。会话收摊时宿主关掉它开的每一条。
+   */
+  logcat(options: { serial: string; lines: number }): Promise<AndroidLogcatStream>;
+}
+
+/**
+ * 日志流的句柄操作（SDK 2.17，隐式、不要点头）：只认这个会话自己经 `android.logcat` 拿到的句柄，别的一律 `invalid.argument`。
+ * 它们碰不到任何一行正文——清空、关掉、看几个数。
+ */
+export interface LogStreamAPI {
+  /** 清空宿主里这条流已留的行（手机不动），接着收。 */
+  clear(stream: string): Promise<void>;
+  /** 停掉这条流（adb 退出）、丢掉缓冲。之后这个句柄在 `logView` 里画成「日志流已关闭」。关过的再关一次照常兑现。 */
+  close(stream: string): Promise<void>;
+  /**
+   * 订阅统计与结束（`logStream.observe` / `logStream.unsubscribe`，token 由 SDK 生成）：`stats` 至多每秒一次、变了才推；adb 退出推一条 `ended`。
+   * **宿主不自动重连**。宿主拒绝订阅（句柄不是你的）时不抛，记一条 warn。
+   *
+   * @param stream `android.logcat` 交回的句柄。
+   * @param listener 每来一条调一次。
+   * @returns 取消订阅。
+   */
+  observe(stream: string, listener: (event: LogStreamEvent) => void): Unsubscribe;
 }
 
 /** 应用在哪一处应用目录：`applications` = `/Applications`（含子目录）；`system` = `/System/Applications`；`user` = `~/Applications`；`other` = 别处。 */
@@ -1212,6 +1278,8 @@ export interface Jarvis {
   readonly browser: BrowserAPI;
   readonly git: GitAPI;
   readonly android: AndroidAPI;
+  /** SDK 2.17。 */
+  readonly logStream: LogStreamAPI;
   readonly apps: AppsAPI;
   readonly system: SystemAPI;
 }

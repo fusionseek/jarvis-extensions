@@ -1,4 +1,4 @@
-// jarvis-extension bundle · proxy@1.0.4 · sdk 2.16.0 · 由 scripts/build-extension.mjs 生成，请勿手改
+// jarvis-extension bundle · proxy@1.0.4 · sdk 2.17.0 · 由 scripts/build-extension.mjs 生成，请勿手改
 "use strict";
 (() => {
   // sdk/src/capabilities.ts
@@ -122,11 +122,13 @@
     /** 窗口一页的页头（jarvis-mac `specs/20261029-082059-proxy-window-desktop-layout` D-2，宿主 ≥ 3.3.1）。 */
     header: (props) => ({ kind: "header", ...props }),
     /** 分道拖排（SDK 2.16，jarvis-mac `specs/20261106-092550-menubar-arrange-from-toolbox` A-2，宿主 ≥ 3.3.7）。 */
-    lanes: (props) => ({ kind: "lanes", ...props })
+    lanes: (props) => ({ kind: "lanes", ...props }),
+    /** 画一条宿主的日志流（SDK 2.17，jarvis-mac `specs/20261115-235803-logcat-extension-log-stream` L-4，宿主 ≥ 3.3.7）。 */
+    logView: (props) => ({ kind: "logView", ...props })
   };
 
   // sdk/src/index.ts
-  var sdkVersion = "2.16.0";
+  var sdkVersion = "2.17.0";
   var Cancellation = class {
     constructor() {
       this.listeners = [];
@@ -597,7 +599,8 @@
     browser: namespaced("browser"),
     inputSources: namespaced("inputSources"),
     frontmostApp: namespaced("frontmostApp"),
-    hud: namespaced("hud")
+    hud: namespaced("hud"),
+    logStream: namespaced("logStream")
   };
   var sync = {
     text: syncNamespaced("text"),
@@ -859,7 +862,30 @@
       devices: () => call.android("devices"),
       apps: (options) => call.android("apps", options),
       appDetails: (options) => call.android("appDetails", options),
-      openTool: (options) => call.android("openTool", options)
+      openTool: (options) => call.android("openTool", options),
+      // SDK 2.17（jarvis-mac `specs/20261115-235803-logcat-extension-log-stream` L-1 / L-2）：行数边界、设备是否 ready 由宿主查。
+      processes: (options) => call.android("processes", options),
+      logcat: (options) => call.android("logcat", options)
+    },
+    // SDK 2.17（L-3）：句柄上的三个动作。订阅时带上是哪一条流（`{ stream, token }`），退订只带 `{ token }`——宿主按 token 找得到它。
+    logStream: {
+      clear: (stream) => call.logStream("clear", { stream }),
+      close: (stream) => call.logStream("close", { stream }),
+      observe: (stream, listener) => {
+        const token = runtime.token("logStream", "observe");
+        runtime.listen(token, listener);
+        runtime.invoke("logStream", "observe", { stream, token }).catch((error) => {
+          runtime.forget(token);
+          runtime.log("warn", "\u8BA2\u9605 logStream.observe \u88AB\u5BBF\u4E3B\u62D2\u7EDD", error instanceof Error ? error.message : String(error));
+        });
+        let active = true;
+        return () => {
+          if (!active) return;
+          active = false;
+          runtime.forget(token);
+          runtime.invoke("logStream", "unsubscribe", { token }).catch(() => void 0);
+        };
+      }
     },
     // 本机应用（SDK 2.5）：不收参数，扫哪几处由宿主定。
     apps: {

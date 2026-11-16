@@ -84,6 +84,9 @@
 - [ ] 没有一台 ready 的设备、只有没允许调试的设备、找不到 adb、没有 aapt2 各是一屏人话，不是一句红字
 - [ ] `android.openTool` 只在用户按下的回调里调；按钮文案说清交给哪一个工具
 - [ ] `row.image` / `image` 只用宿主颁发的句柄，没有把句柄存进 `storage`
+- [ ] `android.logcat` 的句柄交给 `layout.logView` 画，没有拿 `table` / `list` 自己攒行；换设备、刷新、改行数都先关旧流再开新的（同一会话至多 4 条）
+- [ ] 轮询（`android.devices` / `android.processes`）只在页面开着时跑，用串着的 `setTimeout`，页面离开就停；合计每分钟远低于 120 次
+- [ ] 流断了（`ended`）有一句人话与出路（重新连接，或设备回来时自己重接）；没有在设备还不在时连着重开
 
 ### 服务（`contributes.services`）
 

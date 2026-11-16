@@ -377,6 +377,7 @@ node scripts/validate.mjs extensions/foo  # 校验一个
 - 用了 `jarvis.git` 或 `project.engine` 的扩展写 `"sdk": "^2.1.0"`：SDK 是内联进产物的，2.0 的 SDK 里没有这两样。
 - 用了 `jarvis.android`（`android.apps.read` / `android.tools.open`）或 `row.image` 的扩展写 `"sdk": "^2.4.0"`。
 - 用了 `jarvis.apps`（`apps.read`）或实现 `launcher.apps` 的扩展写 `"sdk": "^2.5.0"`。
+- 用了 `android.logcat`（`android.logcat.read`）、`android.processes`、`jarvis.logStream` 或 `layout.logView` 的扩展写 `"sdk": "^2.17.0"` 与 `"minimumJarvisVersion": "3.3.7"`：更早的 Jarvis 不认这项能力（整份 manifest 读不出来）、不认识这个节点。`android.logcat.read` 同样没有声明对象、不要入驻哪个域：宿主跑的是写死的 `adb … logcat -v threadtime -T <行数>`，扩展只给序列号与行数。
 - 实现 `code.format`、或用了 `process.run` 的 `stdin` / `directory` / `output` 的扩展写 `"sdk": "^2.7.0"`。
 - 实现 `code.highlight` 的扩展写 `"sdk": "^2.8.0"`。
 - 实现 `files.actions` / `files.details`、或在 `process.executables[].arguments` 里写 `"{file}"` / `"{output}"` 占位符的扩展写 `"sdk": "^2.13.0"` 与 `"minimumJarvisVersion": "3.3.2"`：更早的 Jarvis 不认识这两个扩展点，也不会替换占位符。
@@ -385,7 +386,7 @@ node scripts/validate.mjs extensions/foo  # 校验一个
 - 用了 `executable` 偏好的扩展写 `"minimumJarvisVersion": "3.2.8"` 以上：更早的 Jarvis 不认识这个类型，整份 manifest 读不出来。它只是 manifest 里的一种类型、SDK 运行时没变，`sdk` 照旧写 `^2.10.0`。
 - 常驻进程的 `executable` 不得是解释器（`sh`、`bash`、`zsh`、`python3`、`node`、`osascript`）：`sh {config}` 等于把配置文件当脚本跑，
   「扩展能决定的只有配置文件的内容」就成了「扩展能跑任何东西」。schema 与校验脚本拦不住这一条，靠审核（[13](13-review-checklist.md)）。
-  这两项能力**没有声明对象、不要入驻哪个域**：宿主跑的是它自己写死的 adb 命令，扩展只给序列号与包名（[06](06-capabilities.md)「Android 操作域」）。
+  Android 操作域的几项能力**没有声明对象、不要入驻哪个域**：宿主跑的是它自己写死的 adb 命令，扩展只给序列号、包名与行数（[06](06-capabilities.md)「Android 操作域」）。
 
 ## Related Links
 

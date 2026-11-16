@@ -58,6 +58,7 @@
 | `git.hosting.read` | 会用你在 Git 服务里填的 token 读取数据；token 本身不交给扩展 |
 | `git.hosting.write` | 会以你的身份修改：updateProjectV2ItemFieldValue、closeIssue、…（manifest `git.mutations` 逐字列出） |
 | `android.apps.read` | 会经 adb 读连着的手机上装了哪些应用；读应用名与图标时把安装包临时拉到本机，读完即删 |
+| `android.logcat.read` | 会经 adb 接收连着的手机的日志并显示在 Jarvis 里；日志正文只画在你的屏幕上，扩展读不到 |
 | `apps.read` | 会读这台 Mac 装了哪些应用（名字、位置、分类、最近打开时刻）；打开、删除应用由你在全局搜索里点，扩展做不了 |
 
 - 默认全开、每条可单独关：用户要做的是"关掉不想给的"，不是"逐条勾上"。
@@ -99,7 +100,7 @@ try {
 | 档 | 能力 | 判据 |
 | --- | --- | --- |
 | 低 | `system.openURL`、`ocr.recognize`、`speech.speak`、`android.tools.open`、`files.pick` | 用户看得见后果，或只处理扩展已经拿到的东西，或只拿用户亲手挑给它的那一份 |
-| 中 | `clipboard.read`、`clipboard.write`、`notifications.post`、`inbox.post`、`quickTransfer.status`、`hotkeys.register`、`git.repository.read`、`git.hosting.read`、`android.apps.read`、`apps.read`、`browser.activeTab` | 读或写用户自己的数据但不出本机；或占一组全局按键；或经宿主**只读**用户已经接上的 Git 服务；或经宿主的 adb **只读**用户连着的手机；或**只读**这台 Mac 装了哪些应用、此刻在看哪个网页 |
+| 中 | `clipboard.read`、`clipboard.write`、`notifications.post`、`inbox.post`、`quickTransfer.status`、`hotkeys.register`、`git.repository.read`、`git.hosting.read`、`android.apps.read`、`android.logcat.read`、`apps.read`、`browser.activeTab` | 读或写用户自己的数据但不出本机；或占一组全局按键；或经宿主**只读**用户已经接上的 Git 服务；或经宿主的 adb **只读**用户连着的手机；或**只读**这台 Mac 装了哪些应用、此刻在看哪个网页 |
 | 高 | `screenshot.capture`、`network.https`、`quickTransfer.control`、`quickTransfer.send`、`process.run`、`files.read`、`terminal.run`、`process.daemon`、`system.proxy`、`network.tunnel`、`git.hosting.write` | 看得见屏幕、出得了本机、开得了端口、跑得了命令、读得了文件、以用户的身份改远端数据、改整台机器的网络出口、以管理员身份接管全部流量 |
 
 **受限执行为什么是高风险**：被允许 `process.run` 的扩展，跑出来的进程继承 Jarvis 的全部系统权限——
@@ -123,6 +124,8 @@ Jarvis 不在了（退出、崩溃）内核立刻停；装与卸都要管理员�
 扩展只给序列号与包名，碰不到 adb 的任何参数，所以不像 `process.run` 那样高风险。读名字与图标要把安装包拉到本机临时目录，
 宿主读完即删——授权屏上那一句写的就是这件事。`android.tools.open` 只是把内置工具打开、包名填好：开始与否仍是用户在那边按，
 后果用户看得见，因此是低。
+
+**手机日志为什么是中**（SDK 2.17）：`android.logcat.read` 接收的是用户自己手机上的日志，里面可能有应用打出来的 token、手机号——它们是用户的数据，因此不低于读剪贴板。但它**不到高**：日志行只进宿主、只画在用户自己的屏幕上（`logView` 节点），扩展手里只有一个句柄与几个统计数，读不到任何一行，也就发不出去；adb 跑的是宿主写死的 `logcat -v threadtime -T <行数>`，扩展只给序列号与行数。
 
 ### 系统权限的借用
 

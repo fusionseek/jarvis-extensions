@@ -526,6 +526,18 @@ export type DaemonEvent =
   | { kind: "output"; lines: string[] }
   | { kind: "exit"; lines: string[]; expected: boolean; exitCode?: number; signal?: number };
 
+/**
+ * 一条日志流上的事件（`jarvis.logStream.observe`，SDK 2.17，jarvis-mac `specs/20261115-235803-logcat-extension-log-stream` L-3）。
+ *
+ * - `stats`：至多每秒一次、变了才推。`received` = 这条流开起来以后累计收到几行（含已经丢掉的）；`retained` = 宿主此刻留着几行
+ *   （≤ 开流时的 `lines`）；`rate` = 近 1 秒每秒几行。**这里没有任何一行的正文**——行只在宿主里，扩展读不到。
+ * - `ended`：adb 退了（拔线、`adb kill-server`、设备重启）。`message` 是一句可以原样显示的人话。之后这条流不再收；
+ *   **宿主不自动重连**，要不要、什么时候再开一条由扩展决定。
+ */
+export type LogStreamEvent =
+  | { kind: "stats"; received: number; retained: number; rate: number }
+  | { kind: "ended"; message: string };
+
 /** `daemon.request` 认的方法。 */
 export type DaemonRequestMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 

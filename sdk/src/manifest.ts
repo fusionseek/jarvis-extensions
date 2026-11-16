@@ -61,6 +61,12 @@ export type CapabilityID =
   /** Android 操作域：把一个包名交给内置的「APK 扫描」「数据导出」，工具里预填好，开始仍由用户按。 */
   | "android.tools.open"
   /**
+   * Android 操作域（SDK 2.17，jarvis-mac `specs/20261115-235803-logcat-extension-log-stream` L-1）：开一条手机日志流。
+   * 宿主经它自己的 adb 跑写死的 `adb -s <serial> logcat -v threadtime -T <lines>`，把最近的若干行留在宿主内存里、用 `logView` 节点画出来；
+   * **日志正文不进扩展**——扩展只拿到一个句柄与统计数，读不到任何一行。
+   */
+  | "android.logcat.read"
+  /**
    * 本机应用（SDK 2.5）：这台 Mac 装了哪些应用——名字、Bundle ID、位置、分类、最近打开 / 添加时刻。
    * 宿主自己扫三处应用目录，扩展不给路径；打开、删除应用由用户在全局搜索里点，扩展做不了。
    */
@@ -128,6 +134,9 @@ export type CapabilityTier = "low" | "medium" | "high";
  *
  * SDK 2.13：读输入源、切输入源、知道前台应用都是中——会知道用户用哪几种语言、此刻在用哪个应用，切换改的是用户此刻的状态（完全可逆、一眼看得见）；
  * 提示是低——只画一枚几秒就消失的小牌子，读不到任何东西。
+ *
+ * SDK 2.17：开手机日志流是中——日志里可能有应用打出来的 token，但它们只画在用户自己的屏幕上：
+ * 行不进扩展，扩展拿不到、也就发不出去（与 `android.apps.read` 同一档）。
  */
 export const capabilityTiers: Readonly<Record<CapabilityID, CapabilityTier>> = {
   "system.openURL": "low",
@@ -145,6 +154,7 @@ export const capabilityTiers: Readonly<Record<CapabilityID, CapabilityTier>> = {
   "git.repository.read": "medium",
   "git.hosting.read": "medium",
   "android.apps.read": "medium",
+  "android.logcat.read": "medium",
   "apps.read": "medium",
   "browser.activeTab": "medium",
   "menuBar.pointer": "medium",

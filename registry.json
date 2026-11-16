@@ -1,9 +1,9 @@
 {
   "registryVersion": 2,
-  "generatedAt": "2026-11-12T10:27:43.944Z",
+  "generatedAt": "2026-11-15T16:24:27.405Z",
   "source": {
     "repository": "https://github.com/fusionseek/jarvis-extensions",
-    "commit": "ebc46ff558b942de4582b3001e70c7cf5323d7be"
+    "commit": "252f3fcdc43f0f784b4b1600a706db57c4b6184d"
   },
   "extensions": [
     {
@@ -51,10 +51,10 @@
       "path": "extensions/android-apps",
       "bundle": {
         "path": "extensions/android-apps/dist/extension.js",
-        "sha256": "a0f5bc06762eca77ab0ec58510090fd661c28f5d79086ddf5bade0aeed96a663",
-        "byteCount": 69797
+        "sha256": "9c326dedb4c603fde4bb47cff1ebebe543f26e96d92b64ba5595bc78984d0af9",
+        "byteCount": 71100
       },
-      "updatedAt": "2026-11-04T23:06:36+08:00"
+      "updatedAt": "2026-11-12T18:27:45+08:00"
     },
     {
       "manifest": {
@@ -390,10 +390,10 @@
       "path": "extensions/code-format",
       "bundle": {
         "path": "extensions/code-format/dist/extension.js",
-        "sha256": "c8c6ceb352a0d7e41486cdc771a2ee91b039a5ba06337d8861c16146c11329be",
-        "byteCount": 44113
+        "sha256": "a01f188d6f809810a88ec7fe9b3fedf41194145f9bb13c8ddab7922742b2fe96",
+        "byteCount": 45416
       },
-      "updatedAt": "2026-11-04T23:06:36+08:00"
+      "updatedAt": "2026-11-12T18:27:45+08:00"
     },
     {
       "manifest": {
@@ -430,10 +430,10 @@
       "path": "extensions/code-highlight",
       "bundle": {
         "path": "extensions/code-highlight/dist/extension.js",
-        "sha256": "5ed677d18f22b73d70aa64150635637d3d88edd4c5a0aa10d7ffc244a2c8f0f6",
-        "byteCount": 66348
+        "sha256": "bcedee92eac66258fcc196030face9d866b870be699d086ce458b3a3f0a3db28",
+        "byteCount": 67651
       },
-      "updatedAt": "2026-11-04T23:06:36+08:00"
+      "updatedAt": "2026-11-12T18:27:45+08:00"
     },
     {
       "manifest": {
@@ -1710,10 +1710,10 @@
       "path": "extensions/file-convert",
       "bundle": {
         "path": "extensions/file-convert/dist/extension.js",
-        "sha256": "2dfff4317aca274e066c250dfdcaaf0f59b5f71e2260d0133c0b9eac9a9eb6c4",
-        "byteCount": 58910
+        "sha256": "e5b8073dbdaacb1ecaa5100c546495a853e4f7fec5a424f27936f10ddd9b8a1b",
+        "byteCount": 60213
       },
-      "updatedAt": "2026-11-04T23:06:36+08:00"
+      "updatedAt": "2026-11-12T18:27:45+08:00"
     },
     {
       "manifest": {
@@ -1793,10 +1793,10 @@
       "path": "extensions/github-project",
       "bundle": {
         "path": "extensions/github-project/dist/extension.js",
-        "sha256": "10407ba308f77f10cedd92e13a18e222dd65686274409c56e1b642f24929da0a",
-        "byteCount": 104733
+        "sha256": "16ed315b6a7fd2f18a64ac095a84ec6e28b96e40a76f685cbfc35647984d6b9b",
+        "byteCount": 106036
       },
-      "updatedAt": "2026-11-04T23:13:07+08:00"
+      "updatedAt": "2026-11-12T18:27:45+08:00"
     },
     {
       "manifest": {
@@ -1934,10 +1934,10 @@
       "path": "extensions/http-status",
       "bundle": {
         "path": "extensions/http-status/dist/extension.js",
-        "sha256": "559cbd6d84013c5bde84a5d7dcec7421f1fd91a6058646f6fce396c0e694279b",
-        "byteCount": 130139
+        "sha256": "b37c682385e86f7c167f3bc186a0e9def7b18dc25213b0ad14a8e6fb66cd8792",
+        "byteCount": 131442
       },
-      "updatedAt": "2026-11-04T23:06:36+08:00"
+      "updatedAt": "2026-11-12T18:27:45+08:00"
     },
     {
       "manifest": {
@@ -2105,10 +2105,114 @@
       "path": "extensions/input-source",
       "bundle": {
         "path": "extensions/input-source/dist/extension.js",
-        "sha256": "56472e4b8eebb50865db3cafad59cc5b901408b97f93af899e4cf24ed77a39bf",
-        "byteCount": 103504
+        "sha256": "0c2c2576b1a309dedcc77eb5d1e9963197c3c06626180048936a81caf3de0a47",
+        "byteCount": 105008
       },
-      "updatedAt": "2026-11-04T23:06:36+08:00"
+      "updatedAt": "2026-11-12T18:27:45+08:00"
+    },
+    {
+      "manifest": {
+        "manifestVersion": 2,
+        "id": "logcat",
+        "version": "1.0.0",
+        "name": "Logcat",
+        "symbol": "iphone.gen3",
+        "description": "经 adb 实时看连着的安卓手机或模拟器的日志：默认留最近 1 万行（可调），按级别、标签、正文与进程过滤，在显示出来的行里搜索。一秒上千行也不卡——日志由 Jarvis 直接画，正文不经过扩展。",
+        "author": {
+          "name": "fusionseek",
+          "github": "fusionseek"
+        },
+        "main": "dist/extension.js",
+        "sdk": "^2.17.0",
+        "minimumJarvisVersion": "3.3.7",
+        "capabilities": [
+          {
+            "id": "android.apps.read",
+            "reason": "列出连着的设备与正在运行的进程"
+          },
+          {
+            "id": "android.logcat.read",
+            "reason": "接收手机日志并显示在 Jarvis 里；日志正文不经过扩展"
+          }
+        ],
+        "contributes": {
+          "toolbox": {
+            "subtitle": "实时看手机日志、过滤与搜索",
+            "keywords": [
+              "android",
+              "adb",
+              "安卓",
+              "crash",
+              "崩溃",
+              "debug",
+              "调试",
+              "emulator",
+              "模拟器",
+              "pidcat"
+            ]
+          },
+          "window": {
+            "subtitle": "在窗口里实时看手机日志：设备、进程、级别、标签、搜索",
+            "keywords": [
+              "android",
+              "adb",
+              "安卓",
+              "crash",
+              "崩溃",
+              "debug",
+              "调试",
+              "emulator",
+              "模拟器",
+              "pidcat"
+            ]
+          },
+          "settings": {
+            "preferences": [
+              {
+                "key": "bufferLines",
+                "type": "select",
+                "title": "显示行数",
+                "description": "留在屏幕上的最近几行，更早的丢掉。行数越多越占内存（10 万行约几十 MB）；改了会重新接一次",
+                "default": "10000",
+                "options": [
+                  {
+                    "value": "1000",
+                    "title": "1,000 行"
+                  },
+                  {
+                    "value": "5000",
+                    "title": "5,000 行"
+                  },
+                  {
+                    "value": "10000",
+                    "title": "1 万行"
+                  },
+                  {
+                    "value": "20000",
+                    "title": "2 万行"
+                  },
+                  {
+                    "value": "50000",
+                    "title": "5 万行"
+                  },
+                  {
+                    "value": "100000",
+                    "title": "10 万行"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "inbox": false
+      },
+      "path": "extensions/logcat",
+      "bundle": {
+        "path": "extensions/logcat/dist/extension.js",
+        "sha256": "a12bc9df1f87757cf676c173632ffa6ade57e29910cf5cb633f15c8697da883b",
+        "byteCount": 73029
+      },
+      "updatedAt": "2026-11-15T16:24:27.263Z"
     },
     {
       "manifest": {
@@ -2159,10 +2263,10 @@
       "path": "extensions/mac-apps",
       "bundle": {
         "path": "extensions/mac-apps/dist/extension.js",
-        "sha256": "f5136e3f09f2f8eb8a7311beb81bb16fd5654890252dfeaffc80bccdff930135",
-        "byteCount": 47369
+        "sha256": "754314144e85ebb270a25ab022c9f9e8826a5e510dc16832658c4f1693efd75e",
+        "byteCount": 48672
       },
-      "updatedAt": "2026-11-04T23:06:36+08:00"
+      "updatedAt": "2026-11-12T18:27:45+08:00"
     },
     {
       "manifest": {
@@ -2336,10 +2440,10 @@
       "path": "extensions/media-info",
       "bundle": {
         "path": "extensions/media-info/dist/extension.js",
-        "sha256": "c1bf4b80019a04d194cb1bf1c1a7059e31fe0b6d65cb36bcf9c57573621c0ecd",
-        "byteCount": 84059
+        "sha256": "9951cae345eed2ab7fa685209e142627d197dc94509474a20c4f17987708608e",
+        "byteCount": 85362
       },
-      "updatedAt": "2026-11-04T23:06:36+08:00"
+      "updatedAt": "2026-11-12T18:27:45+08:00"
     },
     {
       "manifest": {
@@ -2521,10 +2625,10 @@
       "path": "extensions/menubar",
       "bundle": {
         "path": "extensions/menubar/dist/extension.js",
-        "sha256": "222a292a45200be43e08a9e537702793f12508eeedaed9441b050e8e1103b02d",
-        "byteCount": 77207
+        "sha256": "e43f1e1d9eb0783e53d2dd08f74a5833d80a843ee89d0725f5de4835e2115b51",
+        "byteCount": 78711
       },
-      "updatedAt": "2026-11-04T23:06:36+08:00"
+      "updatedAt": "2026-11-12T18:27:45+08:00"
     },
     {
       "manifest": {
@@ -2645,10 +2749,10 @@
       "path": "extensions/mole-clean",
       "bundle": {
         "path": "extensions/mole-clean/dist/extension.js",
-        "sha256": "3adf80478d643c0ed1cc166978ccdc80884ae4851daf3287032352b0fb2e3207",
-        "byteCount": 64188
+        "sha256": "728a18912008d3b3ff2c078cd6e89eb5641bbeaa01ed88705b11eff0ec031881",
+        "byteCount": 65491
       },
-      "updatedAt": "2026-11-04T23:06:36+08:00"
+      "updatedAt": "2026-11-12T18:27:45+08:00"
     },
     {
       "manifest": {
@@ -3005,10 +3109,10 @@
       "path": "extensions/proxy",
       "bundle": {
         "path": "extensions/proxy/dist/extension.js",
-        "sha256": "83ebbfd9d4721b4db3de82b9cc27e90184162bac6c2d1018740bcd536b01675a",
-        "byteCount": 348894
+        "sha256": "f613d94d5fdd815c76cfcc0c0d438c1eb784329472e1684f2d2eb1196af8d890",
+        "byteCount": 350398
       },
-      "updatedAt": "2026-11-04T23:06:36+08:00"
+      "updatedAt": "2026-11-12T18:27:45+08:00"
     },
     {
       "manifest": {
@@ -3097,10 +3201,10 @@
       "path": "extensions/send-to-phone",
       "bundle": {
         "path": "extensions/send-to-phone/dist/extension.js",
-        "sha256": "8e8daaec8094cf5b60459d5f48faaff5148d2cff191e6b255400120f876ad239",
-        "byteCount": 49176
+        "sha256": "f8be07b546d97040526a5a39b65751e319343b0b34cea443956a69e4f3d847e5",
+        "byteCount": 50479
       },
-      "updatedAt": "2026-11-04T23:06:36+08:00"
+      "updatedAt": "2026-11-12T18:27:45+08:00"
     },
     {
       "manifest": {
@@ -3168,10 +3272,10 @@
       "path": "extensions/tinypng",
       "bundle": {
         "path": "extensions/tinypng/dist/extension.js",
-        "sha256": "2415b5d08f33af7690914d6bda3d3f57f792e7cd9951cbf0cf13c31c642d173c",
-        "byteCount": 47364
+        "sha256": "94ba111873b2ef4e37ba29d2d253ec6556430d63c9ff8d54c2b82a8400bab7f5",
+        "byteCount": 48667
       },
-      "updatedAt": "2026-11-12T18:27:20+08:00"
+      "updatedAt": "2026-11-12T18:27:45+08:00"
     },
     {
       "manifest": {
@@ -3407,10 +3511,10 @@
       "path": "extensions/translation",
       "bundle": {
         "path": "extensions/translation/dist/extension.js",
-        "sha256": "cc39683d04260a49ef90dd765b699cecb46f4567bb96995be1485fa85d6b6974",
-        "byteCount": 94405
+        "sha256": "56de7bcf63eee8699504086182a8dc351c61f03a1cfc6adebd6c0906e6c21782",
+        "byteCount": 95708
       },
-      "updatedAt": "2026-11-04T23:06:36+08:00"
+      "updatedAt": "2026-11-12T18:27:45+08:00"
     }
   ]
 }

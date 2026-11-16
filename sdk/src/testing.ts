@@ -17,6 +17,8 @@
  *
  * Android 操作域（SDK 2.4）另有一台假手机 `fakeAndroid()`：它按宿主的规则答 `android.*`（1…8 个包、设备要 ready），
  * 记下每一次调用与同时在途的 `appDetails` 个数，并能挂住、能让下一次失败——「一次一批」「换设备丢掉旧结果」靠它断言。
+ * SDK 2.17：它还答 `android.processes`、`android.logcat` 与 `logStream.*`，记下开着的日志流；`streamStats()` / `endStream()` 往订阅者推事件——
+ * 「拔线之后说一声、点重新连接再开一条」靠它断言（替身不演任何一行日志：行本来就不进扩展）。
  *
  * 菜单栏域（SDK 2.9）由替身自己接住：`menuBar.update` 不用给桩，收下的模型攒在 `menuBarModels`；`menuBarEvent()` 发 `start` / `open` / `select`。
  * 常驻进程与系统代理另有 `fakeDaemons()`：按宿主的规则答 `daemon.*` 与 `systemProxy.*`，`output()` / `crash()` 往订阅者推事件，
@@ -38,6 +40,7 @@ import type {
   HostEvent,
   InvokeRequest,
   InvokeResult,
+  LogStreamEvent,
   MenuBarActionItem,
   MenuBarItem,
   MenuBarModel,
@@ -54,8 +57,8 @@ import type {
   TunnelStatus,
 } from "./bridge.js";
 import type { NetFetchRequest } from "./bridge.js";
-import type { AndroidApp, AndroidAppDetail, AndroidAppScope, AndroidDevice, AndroidTool, JarvisErrorShape, NetResponse, NetSaveTarget } from "./capabilities.js";
-import { maximumAndroidAppDetailsPerCall } from "./capabilities.js";
+import type { AndroidApp, AndroidAppDetail, AndroidAppScope, AndroidDevice, AndroidProcess, AndroidTool, JarvisErrorShape, NetResponse, NetSaveTarget } from "./capabilities.js";
+import { maximumAndroidAppDetailsPerCall, maximumLogcatLines, minimumLogcatLines } from "./capabilities.js";
 import type { ServicePoint } from "./manifest.js";
 import type { CodeFormatRequest, CodeHighlightRequest, FileActionFile, FileActionsRequest, FileDetailsRequest, ProjectEngineRequest } from "./services.js";
 
@@ -442,19 +445,56 @@ export interface FakeAndroidDevice {
   apps?: AndroidApp[];
   /** 包名 → 读安装包得到的东西；省略的字段为 `null`。装着却不在表里的包，应用名、版本、图标都是 `null`。 */
   details?: Record<string, Partial<Omit<AndroidAppDetail, "package">>>;
+  /** SDK 2.17：此刻在跑的进程（`android.processes` 原样交回）；省略为一个都没有。 */
+  processes?: AndroidProcess[];
+}
+
+/** SDK 2.17：替身那一侧的一条日志流。 */
+export interface FakeLogStream {
+  /** 句柄：`logstream-` + 32 位十六进制。 */
+  stream: string;
+  serial: string;
+  lines: number;
+  /** 被 `logStream.close` 关了，或 `endStream()` 演了 adb 退出。 */
+  open: boolean;
+  /** `endStream()` 演过 adb 退出。 */
+  ended: boolean;
+  /** 被 `logStream.clear` 清过几次。 */
+  clears: number;
 }
 
 /** `fakeAndroid()` 收到的一次调用。 */
 export interface FakeAndroidCall {
-  method: "devices" | "apps" | "appDetails" | "openTool";
+  method:
+    | "devices"
+    | "apps"
+    | "appDetails"
+    | "openTool"
+    | "processes"
+    | "logcat"
+    | "logStream.clear"
+    | "logStream.close"
+    | "logStream.observe"
+    | "logStream.unsubscribe";
   params: unknown;
 }
 
 /** 一台假手机（其实是一排）。字段都可以在测试之间改，下一次调用读到的就是改过的。 */
 export interface FakeAndroid {
   devices: FakeAndroidDevice[];
-  /** 交给 `createTestHost({ async })` 的桩：`android.devices` / `android.apps` / `android.appDetails` / `android.openTool`。 */
+  /**
+   * 交给 `createTestHost({ async })` 的桩：`android.devices` / `android.apps` / `android.appDetails` / `android.openTool`，
+   * SDK 2.17 起还有 `android.processes` / `android.logcat` 与 `logStream.clear` / `close` / `observe` / `unsubscribe`。
+   */
   readonly stubs: Record<string, AsyncStub>;
+  /** SDK 2.17：开过的每一条日志流（含已关的），按先后。 */
+  readonly streams: FakeLogStream[];
+  /** SDK 2.17：此刻开着的日志流。 */
+  readonly openStreams: FakeLogStream[];
+  /** SDK 2.17：往订阅这条流的人推一条 `stats`。 */
+  streamStats(stream: string, stats: { received: number; retained: number; rate: number }): void;
+  /** SDK 2.17：演 adb 退出——这条流不再开着，订阅者收一条 `ended`。 */
+  endStream(stream: string, message?: string): void;
   /** 每一次调用（含被拒的），按先后。 */
   readonly calls: FakeAndroidCall[];
   /** `openTool` 成功交出去的。 */
@@ -482,6 +522,9 @@ const androidScopes: readonly AndroidAppScope[] = ["user", "all"];
  * - `apps`：`scope` 省略为 `user`，不认识 → `invalid.argument`；
  * - `appDetails`：`packages` 不是 1…8 个非空字符串 → `invalid.argument`；设备上没装的包 `problem` 写一句，其余照常；
  * - `openTool`：`tool` 只认 `apkScan` / `dataExport`，`package` 不能为空，否则 `invalid.argument`。
+ * - `processes`（SDK 2.17）：设备要 ready，原样交回 `processes`；
+ * - `logcat`（SDK 2.17）：设备要 ready；`lines` 不是 1000…200000 的整数 → `invalid.argument`；已经开着 4 条 → `rate.limited`；
+ * - `logStream.*`（SDK 2.17）：句柄不是它颁的 → `invalid.argument`；`close` 幂等；`clear` 只对开着的流计数。
  *
  * 它不画任何东西、不拉任何安装包；图标句柄由测试自己在 `details` 里给。
  *
@@ -497,6 +540,21 @@ export function fakeAndroid(options: { devices?: FakeAndroidDevice[] } = {}): Fa
   let maxInFlight = 0;
 
   const invalid = (message: string): JarvisErrorShape => ({ code: "invalid.argument", message });
+  const streams: FakeLogStream[] = [];
+  /** 订阅 token → 流的句柄。 */
+  const streamObservers = new Map<string, string>();
+  let attached: TestHost | null = null;
+  let streamCounter = 0;
+  const maximumOpenStreams = 4;
+  const streamOf = (stream: unknown): FakeLogStream => {
+    const found = typeof stream === "string" ? streams.find((candidate) => candidate.stream === stream) : undefined;
+    if (!found) throw invalid(`不认识的日志流：${String(stream)}`);
+    return found;
+  };
+  const pushStream = (stream: string, event: LogStreamEvent) => {
+    if (!attached) return;
+    for (const [token, observed] of streamObservers) if (observed === stream) attached.emit(token, event);
+  };
   const record = (method: FakeAndroidCall["method"], params: unknown) => {
     calls.push({ method, params });
     const failure = failures.get(method);
@@ -564,6 +622,53 @@ export function fakeAndroid(options: { devices?: FakeAndroidDevice[] } = {}): Fa
       opened.push({ tool: tool as AndroidTool, package: name });
       return null;
     },
+    "android.processes": async (params) => {
+      record("processes", params);
+      const { serial } = (params ?? {}) as { serial?: unknown };
+      const device = readyDevice(serial);
+      return (device.processes ?? []).map((process) => ({ ...process }));
+    },
+    "android.logcat": async (params) => {
+      record("logcat", params);
+      const { serial, lines } = (params ?? {}) as { serial?: unknown; lines?: unknown };
+      if (typeof lines !== "number" || !Number.isInteger(lines) || lines < minimumLogcatLines || lines > maximumLogcatLines) {
+        throw invalid(`lines 要 ${minimumLogcatLines}…${maximumLogcatLines} 的整数`);
+      }
+      const device = readyDevice(serial);
+      if (streams.filter((candidate) => candidate.open).length >= maximumOpenStreams) {
+        throw { code: "rate.limited", message: `一个会话同时至多开 ${maximumOpenStreams} 条日志流` } satisfies JarvisErrorShape;
+      }
+      streamCounter += 1;
+      const stream = `logstream-${streamCounter.toString(16).padStart(32, "0")}`;
+      streams.push({ stream, serial: device.serial, lines, open: true, ended: false, clears: 0 });
+      return { stream, format: "logcat-threadtime" };
+    },
+    "logStream.clear": async (params) => {
+      record("logStream.clear", params);
+      const found = streamOf((params as { stream?: unknown } | undefined)?.stream);
+      if (found.open) found.clears += 1;
+      return null;
+    },
+    "logStream.close": async (params) => {
+      record("logStream.close", params);
+      streamOf((params as { stream?: unknown } | undefined)?.stream).open = false;
+      return null;
+    },
+    "logStream.observe": async (params, host) => {
+      record("logStream.observe", params);
+      const { stream, token } = (params ?? {}) as { stream?: unknown; token?: unknown };
+      const found = streamOf(stream);
+      if (typeof token !== "string" || token === "") throw invalid("token 不能为空");
+      attached = host;
+      streamObservers.set(token, found.stream);
+      return null;
+    },
+    "logStream.unsubscribe": async (params) => {
+      record("logStream.unsubscribe", params);
+      const { token } = (params ?? {}) as { token?: unknown };
+      if (typeof token === "string") streamObservers.delete(token);
+      return null;
+    },
   };
 
   const fake: FakeAndroid = {
@@ -571,6 +676,20 @@ export function fakeAndroid(options: { devices?: FakeAndroidDevice[] } = {}): Fa
     stubs,
     calls,
     opened,
+    streams,
+    get openStreams() {
+      return streams.filter((candidate) => candidate.open);
+    },
+    streamStats(stream, stats) {
+      streamOf(stream);
+      pushStream(stream, { kind: "stats", ...stats });
+    },
+    endStream(stream, message = "adb 退出了：设备可能被拔掉了") {
+      const found = streamOf(stream);
+      found.open = false;
+      found.ended = true;
+      pushStream(stream, { kind: "ended", message });
+    },
     failNext(method, error) {
       failures.set(method, error);
     },

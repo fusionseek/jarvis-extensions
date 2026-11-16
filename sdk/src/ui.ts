@@ -606,6 +606,63 @@ export interface PreferenceNode extends Keyed {
   preference: string;
 }
 
+/** logcat 的级别字母（`A` 在宿主那边当 `F`）。 */
+export type LogLevelLetter = "V" | "D" | "I" | "W" | "E" | "F";
+
+/**
+ * `logView` 的过滤条件（SDK 2.17）。各条件之间取交集；省略的条件不起作用。
+ *
+ * 切不出字段的行（`--------- beginning of main` 这一类）只在没有 `levels` / `pids` / `tags` / `excludeTags` 时显示。
+ */
+export interface LogViewFilter {
+  /** 只看这几档；省略或空 = 全部。 */
+  levels?: LogLevelLetter[];
+  /**
+   * 只看这些进程，≤ 256 个正整数。省略 = 全部进程；**空数组 = 一行都不显示**（选中的进程还没跑起来时就是这个样子）。
+   */
+  pids?: number[];
+  /** 标签包含其中任意一个（不分大小写），≤ 16 个。 */
+  tags?: string[];
+  /** 标签包含其中任意一个的行不显示（不分大小写），≤ 16 个。 */
+  excludeTags?: string[];
+  /** 正文包含（不分大小写），≤ 200 字。 */
+  text?: string;
+  /** `text` 当正则（不分大小写）。写错时这一条不生效，节点角上写「正则无效」。 */
+  regex?: boolean;
+}
+
+/** `logView` 的搜索（SDK 2.17）：在**显示出来的**行里找，与过滤取交集；命中至多 10,000 处。 */
+export interface LogViewSearch {
+  /** ≤ 200 字；空串 = 不搜。 */
+  query: string;
+  regex?: boolean;
+  caseSensitive?: boolean;
+}
+
+/**
+ * 画一条宿主的日志流（SDK 2.17，jarvis-mac `specs/20261115-235803-logcat-extension-log-stream` L-4，宿主 ≥ 3.3.7）。
+ *
+ * 画法就是日志查看器的那块日志区：自绘、只画看得见的几十行，threadtime 的列与级别色、行号（从这条流开头起的序号，丢掉的行也算）、
+ * 选中与 `⌘C` 都是现成的；底部一条状态行（「显示 a / b 行 · 每秒 n 行」），有搜索时右上角一枚命中导航（`3 / 120` + 上下，`⌘G` / `⇧⌘G`）。
+ * 新行进来时贴底；往上滚一格停下跟随，底部浮条「↓ N 条新日志 · 回到底部」。
+ *
+ * **行不经过扩展**：这里只给句柄与条件，改条件不需要你碰任何一行。一棵树至多一个；它自己滚，不许放进 `scroll` / `list` / `card` / `grid`；
+ * 没有子节点、不挂事件；吃掉所在竖排剩下的高（至少 160pt）。窗口里有它的页铺满整扇窗（不收在 720pt 以内）。
+ */
+export interface LogViewNode extends Keyed {
+  kind: "logView";
+  /** `jarvis.android.logcat()` 交回的句柄。句柄已关闭、不是这个会话的时，宿主画「日志流已关闭」，不拒整棵树。 */
+  stream: string;
+  /** ≤ 40 字，读屏用；省略为「日志」。 */
+  label?: string;
+  /** ≤ 80 字，一行都没有时画的那一句。 */
+  emptyText?: string;
+  filter?: LogViewFilter;
+  search?: LogViewSearch;
+  /** 新行进来时贴底；省略为 `true`。 */
+  follow?: boolean;
+}
+
 export type UINode =
   | StackNode
   | ScrollNode
@@ -645,7 +702,8 @@ export type UINode =
   | BarsNode
   | PreferenceNode
   | HeaderNode
-  | LanesNode;
+  | LanesNode
+  | LogViewNode;
 
 export type UINodeKind = UINode["kind"];
 

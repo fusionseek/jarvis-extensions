@@ -1,0 +1,274 @@
+/**
+ * 对着构建产物跑：宿主替身扮演 Jarvis，SDK 的 `fakeAndroid()` 扮演连着的手机（按宿主的规则答 `android.*` 与 `logStream.*`）。
+ * 断言的是「手机是这个样子时，线缆上提交了什么树、问了宿主什么」。定时器是 node 的假时钟：轮询只在 `tick` 时走一步。
+ */
+import test, { mock } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { extensionRoot, loadModule, proc } from "./support.mjs";
+
+const { createTestHost, fakeAndroid } = await import(pathToFileURL(join(extensionRoot, "..", "..", "sdk", "dist", "testing.js")).href);
+const model = await loadModule("model");
+
+mock.timers.enable({ apis: ["setTimeout"] });
+
+const ALL = ["android.apps.read", "android.logcat.read"];
+const phone = fakeAndroid();
+const preferenceWrites = [];
+let grantReply = null;
+const host = createTestHost({
+  async: {
+    ...phone.stubs,
+    "preferences.observe": async () => null,
+    "preferences.unsubscribe": async () => null,
+    "preferences.set": async (params) => {
+      preferenceWrites.push(params);
+      return null;
+    },
+    "permissions.request": async ({ ids }) => grantReply ?? { granted: ids, denied: [] },
+    "window.open": async () => null,
+  },
+});
+await import(pathToFileURL(join(extensionRoot, "dist", "extension.js")).href);
+
+const activate = async ({ surface = "window", granted = ALL, preferences = {} } = {}) => {
+  host.dispatch({ type: "deactivate" });
+  await host.settle();
+  host.dispatch({ type: "activate", context: { entry: "toolbox", surface, granted, preferences, commands: [] } });
+  await host.settle();
+};
+const tick = async (ms) => {
+  mock.timers.tick(ms);
+  await host.settle();
+};
+const byKey = (key) => host.find((node) => node.key === key);
+const logView = () => host.find((node) => node.kind === "logView");
+const androidCalls = (method) => phone.calls.filter((call) => call.method === method);
+const fire = (key, event, payload) => host.fire(byKey(key), event, payload);
+const pressAction = async (node, id) => {
+  const action = (node.props.actions ?? [node.props.action]).find((candidate) => candidate?.id === id);
+  assert.ok(action, `${node.key ?? node.kind} 上应有动作 ${id}`);
+  host.dispatch({ type: "ui", handler: action.on.press, payload: {} });
+  await host.settle();
+};
+const latestStream = () => phone.streams.at(-1);
+const reset = (devices) => {
+  phone.devices = devices;
+  phone.calls.length = 0;
+};
+
+test("manifest 的行数选项与页面那一份逐项相同（设置页与页面是同一项偏好）", () => {
+  const manifest = JSON.parse(readFileSync(join(extensionRoot, "extension.json"), "utf8"));
+  const preference = manifest.contributes.settings.preferences.find((entry) => entry.key === "bufferLines");
+  assert.deepEqual(preference.options, model.bufferLineChoices);
+  assert.equal(preference.default, String(model.defaultBufferLines));
+});
+
+test("没授权：一屏「需要两项授权」，不碰 adb；点允许之后接着找设备、接上", async () => {
+  reset([{ serial: "P8", name: "Pixel 8", processes: [proc(4321, "com.chat")] }]);
+  await activate({ granted: [] });
+  assert.equal(androidCalls("devices").length, 0);
+  const gate = byKey("gate");
+  assert.equal(gate.kind, "empty");
+  assert.equal(gate.props.title, "需要两项授权");
+  await pressAction(gate, "grant");
+  assert.ok(logView(), "点了允许：接上之后画日志区");
+  assert.equal(latestStream().serial, "P8");
+});
+
+test("只连着一台：自动选它，按偏好的行数开流；日志区拿到句柄、贴底跟随；页头说设备与速率", async () => {
+  reset([{ serial: "P8", name: "Pixel 8", processes: [proc(1, "init", false), proc(4321, "com.chat")] }]);
+  await activate({ preferences: { bufferLines: "20000" } });
+  const opened = androidCalls("logcat").at(-1);
+  assert.deepEqual(opened.params, { serial: "P8", lines: 20_000 });
+  const view = logView();
+  assert.equal(view.props.stream, latestStream().stream);
+  assert.equal(view.props.follow, true);
+  assert.equal(view.props.filter, undefined, "什么条件都没有：不给 filter");
+  phone.streamStats(latestStream().stream, { received: 30_000, retained: 20_000, rate: 512 });
+  await host.settle();
+  const header = host.find((node) => node.kind === "header");
+  assert.equal(header.props.subtitle, "Pixel 8 · 每秒 512 行");
+  assert.equal(header.props.tint, "live");
+  assert.deepEqual(header.children.map((child) => child.key), ["search", "refresh", "clear"]);
+  assert.equal(host.latest.kind, "stack", "根不是 scroll：logView 自己滚");
+});
+
+test("刷新：关掉旧流再开一条；清空只清 Jarvis 里那一份", async () => {
+  reset([{ serial: "P8", name: "Pixel 8" }]);
+  await activate();
+  const first = latestStream();
+  await fire("refresh", "press");
+  assert.equal(first.open, false, "旧的那条关了");
+  const second = latestStream();
+  assert.notEqual(second.stream, first.stream);
+  assert.equal(second.open, true);
+  assert.equal(logView().props.stream, second.stream);
+  await fire("clear", "press");
+  assert.equal(second.clears, 1);
+  assert.equal(phone.openStreams.length, 1, "同一时刻只占一条");
+});
+
+test("级别 chip、过滤框、查找框 → logView 的条件；至少留一档级别", async () => {
+  reset([{ serial: "P8", name: "Pixel 8" }]);
+  await activate();
+  for (const level of ["V", "D", "I"]) await fire(`level-${level}`, "press");
+  assert.deepEqual(logView().props.filter, { levels: ["W", "E", "F"] });
+  await fire("filter", "change", "tag:OkHttp -tag:chatty level:E /time.*out/");
+  assert.deepEqual(logView().props.filter, { levels: ["E", "F"], tags: ["OkHttp"], excludeTags: ["chatty"], text: "time.*out", regex: true });
+  await fire("filter", "change", "level:loud");
+  assert.match(byKey("problems").props.text, /不认识的级别/);
+  await fire("search", "change", "Socket");
+  assert.deepEqual(logView().props.search, { query: "Socket" });
+  for (const level of ["W", "E", "F"]) await fire(`level-${level}`, "press");
+  assert.equal(byKey("level-F").props.selected, true, "最后一档关不掉");
+  // 复位：这个会话后面的测试还要用。
+  for (const level of ["V", "D", "I", "W", "E"]) await fire(`level-${level}`, "press");
+  await fire("filter", "change", "");
+  await fire("search", "change", "");
+  assert.equal(logView().props.filter, undefined);
+});
+
+test("选进程：只看它与它的子进程；崩溃重启换了 pid，之前的 pid 仍在条件里；选回全部进程清掉", async () => {
+  reset([{ serial: "P8", name: "Pixel 8", processes: [proc(1, "init", false), proc(4321, "com.chat"), proc(4400, "com.chat:push"), proc(5000, "com.other")] }]);
+  await activate();
+  const picker = byKey("process");
+  assert.deepEqual(picker.props.options.slice(0, 4).map((option) => option.value), ["", "com.chat", "com.chat:push", "com.other"]);
+  assert.equal(picker.props.searchable, true);
+  await fire("process", "change", "com.chat");
+  assert.deepEqual(logView().props.filter, { pids: [4321, 4400] });
+  phone.devices[0].processes = [proc(1, "init", false), proc(6100, "com.chat"), proc(5000, "com.other")];
+  await tick(5000);
+  assert.deepEqual(logView().props.filter, { pids: [4321, 4400, 6100] });
+  await fire("process", "change", "");
+  assert.equal(logView().props.filter, undefined);
+});
+
+test("选着的进程还没跑：一行都不显示，空着那一句说要启动它；页头标「未运行」", async () => {
+  reset([{ serial: "P8", name: "Pixel 8", processes: [proc(5000, "com.other")] }]);
+  await activate();
+  await fire("process", "change", "com.other");
+  phone.devices[0].processes = [];
+  await tick(5000);
+  // 下拉里仍有它（带「未运行」），选它的那一刻没有 pid 可记
+  await fire("process", "change", "");
+  await fire("process", "change", "com.other");
+  assert.deepEqual(logView().props.filter, { pids: [] });
+  assert.match(logView().props.emptyText, /还没在跑/);
+  assert.match(host.find((node) => node.kind === "header").props.subtitle, /com\.other（未运行）/);
+  await fire("process", "change", "");
+});
+
+test("改行数：页面上的下拉写偏好并按新行数重接；设置页改了（onChange）也重接，不再写回", async () => {
+  reset([{ serial: "P8", name: "Pixel 8" }]);
+  await activate();
+  await fire("lines", "change", "50000");
+  assert.deepEqual(preferenceWrites.at(-1), { key: "bufferLines", value: "50000" });
+  assert.equal(latestStream().lines, 50_000);
+  assert.equal(byKey("lines").props.value, "50000");
+  const writes = preferenceWrites.length;
+  const token = host.subscriptionToken("preferences");
+  host.emit(token, { bufferLines: "5000" });
+  await host.settle();
+  assert.equal(latestStream().lines, 5000);
+  assert.equal(preferenceWrites.length, writes, "回声不写回");
+  assert.equal(phone.openStreams.length, 1);
+});
+
+test("拔掉：日志区留着、页头「已断开」；插回来自己重接", async () => {
+  reset([{ serial: "P8", name: "Pixel 8" }]);
+  await activate();
+  const before = latestStream();
+  const saved = phone.devices;
+  phone.devices = [];
+  phone.endStream(before.stream, "adb 退出了：设备被拔掉了");
+  await tick(3000);
+  assert.equal(logView().props.stream, before.stream, "日志区还画着那一份");
+  assert.equal(host.find((node) => node.kind === "header").props.subtitle, "Pixel 8 · 已断开");
+  assert.equal(byKey("ended").props.title, "设备断开了");
+  assert.match(byKey("device").props.options[0].title, /已断开/);
+  phone.devices = saved;
+  await tick(3000);
+  const after = latestStream();
+  assert.notEqual(after.stream, before.stream, "回来了：重接一条");
+  assert.equal(logView().props.stream, after.stream);
+  assert.equal(byKey("ended"), undefined);
+});
+
+test("流断了而设备还在：说一句、给「重新连接」，不自己重接", async () => {
+  reset([{ serial: "P8", name: "Pixel 8" }]);
+  await activate();
+  const before = latestStream();
+  phone.endStream(before.stream, "logcat 退出了（exit 255）");
+  await host.settle();
+  await tick(3000);
+  assert.equal(latestStream().stream, before.stream, "没有自己重接");
+  const note = byKey("ended");
+  assert.equal(note.props.title, "日志流断了");
+  assert.equal(note.props.body, "logcat 退出了（exit 255）");
+  await pressAction(note, "reconnect");
+  assert.notEqual(latestStream().stream, before.stream);
+  assert.equal(byKey("ended"), undefined);
+});
+
+test("两台设备：选第一台能用的；下拉换一台就关旧开新、清掉进程选择", async () => {
+  reset([
+    { serial: "EMU", name: "Pixel 9a", state: "unauthorized" },
+    { serial: "P8", name: "Pixel 8", processes: [proc(4321, "com.chat")] },
+    { serial: "TAB", name: "Tab S9", processes: [proc(7000, "com.tab")] },
+  ]);
+  await activate();
+  assert.equal(latestStream().serial, "P8");
+  assert.equal(byKey("device").props.disabled, false);
+  await fire("process", "change", "com.chat");
+  const before = latestStream();
+  await fire("device", "change", "TAB");
+  assert.equal(before.open, false);
+  assert.equal(latestStream().serial, "TAB");
+  assert.equal(byKey("process").props.value, "", "换了手机：进程回到全部");
+});
+
+test("空态：未找到 adb / 没有设备 / 未授权调试 / 离线，各说各的话", async () => {
+  reset([]);
+  phone.failNext("devices", { code: "host.failure", message: "未找到 adb：在 设置 · APK 工具 里配好 platform-tools" });
+  await activate();
+  assert.equal(byKey("gate").props.title, "未找到 adb");
+  await tick(3000);
+  assert.equal(byKey("gate").props.title, "没有连着的设备");
+  phone.devices = [{ serial: "EMU", name: "Pixel 9a", state: "unauthorized" }];
+  await tick(3000);
+  const unauthorized = host.find((node) => node.kind === "empty");
+  assert.match(unauthorized.props.title, /还没允许这台电脑调试/);
+  assert.equal(androidCalls("logcat").length, 0, "读不了的设备不开流");
+  phone.devices = [{ serial: "EMU", name: "Pixel 9a", state: "offline" }];
+  await tick(3000);
+  assert.match(host.find((node) => node.kind === "empty").props.title, /离线/);
+  phone.devices = [{ serial: "EMU", name: "Pixel 9a" }];
+  await tick(3000);
+  assert.equal(latestStream().serial, "EMU", "允许了调试之后自己接上");
+});
+
+test("工具箱面板：同一组控件排成三行、日志区在最后；多一颗「在窗口中打开」，没有页头", async () => {
+  reset([{ serial: "P8", name: "Pixel 8" }]);
+  await activate({ surface: "toolbox" });
+  assert.equal(host.find((node) => node.kind === "header"), undefined);
+  assert.deepEqual(host.latest.children.map((child) => child.key), ["row-target", "row-levels", "row-text", "log"]);
+  for (const key of ["device", "process", "refresh", "clear", "lines", "filter", "search", "level-V"]) assert.ok(byKey(key), `面板里有 ${key}`);
+  await fire("window", "press");
+  assert.ok(host.invocations.some((request) => request.namespace === "window" && request.method === "open"));
+});
+
+test("离开页面：关掉流、退订；轮询停下", async () => {
+  reset([{ serial: "P8", name: "Pixel 8" }]);
+  await activate();
+  const stream = latestStream();
+  host.dispatch({ type: "deactivate" });
+  await host.settle();
+  assert.equal(stream.open, false);
+  assert.ok(phone.calls.some((call) => call.method === "logStream.unsubscribe"));
+  const polls = androidCalls("devices").length;
+  await tick(30_000);
+  assert.equal(androidCalls("devices").length, polls, "页面离开之后不再问设备");
+});

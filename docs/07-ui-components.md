@@ -107,6 +107,7 @@ v2 的扩展最多有三面（[02](02-architecture.md#运行时前台会话与�
 | `bars` | 一排堆叠柱：下行（系统青）在下、上行（系统橙）叠在上面，按最高那一根归一 | 高 96，柱距占一格 30%，圆角 2，非零的柱至少 1.5pt；横轴标签 9.5pt、放不下时每隔几根画一个；`caption` 11pt 一行 | `labels` 1–48 个（≤ 6 字），`series` 1–2 条（`upload` / `download` 各至多一条），每条个数 = `labels`、≥ 0；`caption`、`label` ≤ 80 字；不可点、没有子节点 |
 | `header`（宿主 ≥ 3.3.1，jarvis-mac `specs/20261029-082059-proxy-window-desktop-layout` D-2） | 窗口一页的页头：左边标题与一行状态（`tint` 给状态前一颗 7pt 点，`alert` / `danger` 时状态的字也着色），右边控件按内容宽靠右，下面一条分隔线 | 标题 22pt semibold、状态 13pt；控件间距 14；页头里的 `toggle` 是紧凑一档的玻璃开关（副标题进悬停说明）、`segmented` 一律紧凑、`search` 定宽 220 | `title` 1–24 字、`subtitle` ≤ 120 字；`children` 0–6 个、只能是 `toggle` / `segmented` / `button` / `iconButton` / `search` / `chip` / `copy`；不可点。为窗口设计——面板有自己的 header，不要在面板里用 |
 | `lanes`（SDK 2.16、宿主 ≥ 3.3.7，jarvis-mac `specs/20261106-092550-menubar-arrange-from-toolbox` A-2） | 分道拖排：每条道一行段标题（右端是颗数）+ 一块会换行的 chip 流，装在一块很淡的底里；拖着的那一颗浮起跟着指针、原处留 35% 的影子，落点处一道 2pt 青色插入线，经过的道底亮一档 | 道距 14、chip 距 6；道的底内距 8、圆角 9、至少 34 高、白 3%（落点 青 8% 底 / 35% 边）；浮起 ×1.04 + 柔影；挪 4pt 才算拖 | `lanes` 1–6 条（`key` 1–64 字不重、`title` 1–24 字、`empty` ≤ 80 字是空道那一句），`label` ≤ 40 字给读屏；**`children` 只能是 `chip`**，每颗带 `key` 与 `lane`（某条道的 `key`），同一条道里的顺序就是 children 的先后，至多 200 颗；`disabled` 的 chip 拖不动、仍占一格；`onMove` 必挂、只挂它，回传 `{ key, lane, index }`（`index` 不算它自己、从 0 起），没挪动不回传。键盘：chip 有焦点时 ⌥← / ⌥→ 道内挪、⌥↑ / ⌥↓ 换到上 / 下一条道的末尾；VoiceOver 有「左移」「右移」「移到〈道名〉」。**宿主不存顺序**：松手处先乐观地摆着，等你重推的下一棵树来定，5 s 没来就退回原处。Reduce Motion：不浮起、不做位移动画 |
+| `logView`（SDK 2.17、宿主 ≥ 3.3.7，jarvis-mac `specs/20261115-235803-logcat-extension-log-stream` L-4） | 画一条宿主的日志流：**就是日志查看器的那块日志区**（`LogScrollView` + `LogTextView`，自绘 CoreText、只画看得见的几十行）——threadtime 的列（时间 / PID / TID / 级别 / 标签 / 正文）、级别色、行号栏（从这条流开头起的序号，丢掉的行也算，环形窗口丢头时不跳）、选中、`⌘C` 复制正文 / `⇧⌘C` 复制整行、右键菜单、超长行截断都是现成的；底部一条 22pt 状态行「显示 a / b 行 · 每秒 n 行」（停下跟随时右端「已停止跟随」）；有搜索时右上角一枚命中导航「3 / 120」+ 上 / 下（焦点在日志区时 `⌘G` / `⇧⌘G`），跳到的那一处整行铺当前命中色并停下跟随 | 字、色、行高与日志查看器同一套 `JarvisDesign.LogViewer`；状态行 22pt；至少 160pt 高 | `stream` 必填（`android.logcat` 的句柄；已关闭、不是这个会话的画「日志流已关闭」，不拒整棵树）；`label` ≤ 40 字（读屏，省略为「日志」）、`emptyText` ≤ 80 字；`filter`：`levels`（`V D I W E F` 的子集，省略或空 = 全部）、`pids`（≤ 256 个正整数，省略 = 全部、**空数组 = 一行都不显示**）、`tags` / `excludeTags`（各 ≤ 16 个，标签包含，不分大小写）、`text`（≤ 200 字，正文包含，不分大小写）、`regex`（`text` 当正则；写错时这一条不生效、角上写「正则无效」），切不出字段的行只在没有级别 / 进程 / 标签条件时显示；`search`：`{ query ≤ 200 字, regex?, caseSensitive? }`，在显示出来的行里找，命中至多 10,000 处；`follow` 省略为 `true`：新行进来贴底，往上滚一格停下跟随、底部浮条「↓ N 条新日志 · 回到底部」（点它或按 End 回到底部）。**行不经过扩展**：改条件只是交下一棵树，宿主在它留着的行上重判。一棵树至多一个；它自己滚，不许放进 `scroll` / `list` / `card` / `grid`；没有子节点、不挂事件；吃掉所在竖排剩下的高——页的根用 `stack`。窗口里有它的页**铺满整扇窗**（不收在 720pt 以内，左右留 20）：一行六列，720 宽里正文只剩不到一半 |
 | `preference` | 设置页那一行偏好控件，紧凑排版（标题与说明在上、控件在下占满宽） | 同 设置 › 扩展 | 只点名 manifest `contributes.settings.preferences` 里声明过的一项（字段叫 `preference`，线缆上原样是 `props.preference`——`key` 是节点自己的身份）；没声明的整棵树拒掉。**扩展读不到、写不到控件里的字**：`urlList` 的地址仍是用户亲手在宿主画的框里填的，白名单语义不变。`secret` 的值不进偏好变更通知，扩展要知道变没变得自己现问 `preferences.get` |
 
 ### 清单与卡片
@@ -160,7 +161,7 @@ v2 的扩展最多有三面（[02](02-architecture.md#运行时前台会话与�
 | VoiceOver | 每个可交互节点必须有 `label`（图标类必填，文字类从标题推）；`row` 合并成一个元素；装饰层 `accessibilityHidden` |
 | 键盘 | `field` / `editor` / `search` 可 Tab 到；`button` 可空格触发；`Esc` 收面板 / 撤弹窗（`search` 有内容时例外）；窗口标签里 `Esc` 不关标签 |
 | 动画 | 节点增删走 `Motion.feedback`（0.16s 淡入淡出）；Reduce Motion 下 `reducedPanel` |
-| 限制 | 节点 ≤ 500、`qrcode` ≤ 1、`scroll` 只在根、`list` 子节点必须有 `key` |
+| 限制 | 节点 ≤ 500、`qrcode` ≤ 1、`logView` ≤ 1、`scroll` 只在根、`list` 子节点必须有 `key` |
 
 ## 一屏工具的推荐骨架
 
@@ -226,6 +227,7 @@ ui.scroll({
 - 没有 `modal` / `sheet`：面板 15 秒会自动收回、弹窗点外面就撤，modal 会被截断；确认走 `button.confirm`。
 - 没有 `spacing: number`：四档是全部。想要"再密一点"多半是想少画一段。
 - `key` 不是可选的礼貌：列表里没有 `key` 的行在增删时会被整块重建，正在输入的框会丢焦点。
+- 要画一条刷得很快的日志，用 `layout.logView`，别用 `table` / `list` 自己攒行：它们至多 300 行、每次重画整棵树，一秒上千行时只会卡；`logView` 的行在宿主里、不经过扩展。
 
 ## Related Links
 
