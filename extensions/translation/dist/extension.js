@@ -1,4 +1,4 @@
-// jarvis-extension bundle · translation@1.0.14 · sdk 2.18.0 · 由 scripts/build-extension.mjs 生成，请勿手改
+// jarvis-extension bundle · translation@1.0.15 · sdk 2.19.0 · 由 scripts/build-extension.mjs 生成，请勿手改
 "use strict";
 (() => {
   // sdk/src/capabilities.ts
@@ -238,7 +238,7 @@
   var ocr = { isCJK, joiner, paragraphs, joinParagraph, mergeLines, chunk };
 
   // sdk/src/index.ts
-  var sdkVersion = "2.18.0";
+  var sdkVersion = "2.19.0";
   var Cancellation = class {
     constructor() {
       this.listeners = [];
@@ -704,6 +704,7 @@
     systemProxy: namespaced("systemProxy"),
     tunnel: namespaced("tunnel"),
     browser: namespaced("browser"),
+    intercept: namespaced("intercept"),
     inputSources: namespaced("inputSources"),
     frontmostApp: namespaced("frontmostApp"),
     hud: namespaced("hud"),
@@ -955,6 +956,16 @@
       activeTab: () => call.browser("activeTab"),
       // SDK 2.13（jarvis-mac `specs/20261030-234919-input-source-site-rules` S-1）：退订走 `browser.unsubscribe`。
       watchActiveTab: (listener) => runtime.subscribe("browser", "watchActiveTab", listener)
+    },
+    // 拦截代理（SDK 2.19，jarvis-mac `specs/20261129-232136-proxy-mitm-rewrite-scripts` M-11）：退订走 `intercept.unsubscribe`。
+    intercept: {
+      start: (config) => call.intercept("start", config),
+      update: (config) => call.intercept("update", config),
+      stop: () => call.intercept("stop"),
+      status: () => call.intercept("status"),
+      trust: () => call.intercept("trust"),
+      untrust: () => call.intercept("untrust"),
+      watch: (listener) => runtime.subscribe("intercept", "watch", listener)
     },
     git: {
       repositories: () => call.git("repositories"),

@@ -13,8 +13,8 @@ const host = createTestHost({
 });
 const { jarvis, layout, sdkVersion, JarvisError } = await import("../dist/index.js");
 
-test("SDK 是 2.18.0", () => {
-  assert.equal(sdkVersion, "2.18.0");
+test("SDK 是 2.19.0", () => {
+  assert.equal(sdkVersion, "2.19.0");
 });
 
 test("move：before / after 原样上线缆，只带给了的那一个", async () => {

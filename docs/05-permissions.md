@@ -53,6 +53,7 @@
 | `terminal.run` | 会在终端里执行：安装 Mole（脚本写在扩展的 manifest 里，执行过程在终端里看得见） |
 | `process.daemon` | 会在后台常驻运行：sing-box run -c ‹配置文件› -D ‹工作目录›（manifest `process.daemons` 逐字列出） |
 | `network.tunnel` | 会以管理员身份运行 sing-box 接管整机网络（TUN 增强模式）；第一次打开时要你输一次管理员密码，装上 Jarvis 的网络助手（SDK 2.10） |
+| `network.intercept` | 会解开你名单里那些网站的 HTTPS、按它给的规则与脚本改请求和响应；第一次用时要你输一次密码，让这台 Mac 信任 Jarvis 的本机证书（SDK 2.19） |
 | `browser.activeTab` | 会读你正在看的网页地址与标题（前台或最近一次用过的浏览器；每个浏览器第一次读时系统还会问一次「自动化」）（SDK 2.10） |
 | `files.pick` | 会让你挑一个文件交给它读（只给你挑的那一份，拿不到路径）（SDK 2.10） |
 | `git.hosting.read` | 会用你在 Git 服务里填的 token 读取数据；token 本身不交给扩展 |
@@ -101,7 +102,7 @@ try {
 | --- | --- | --- |
 | 低 | `system.openURL`、`ocr.recognize`、`speech.speak`、`android.tools.open`、`files.pick` | 用户看得见后果，或只处理扩展已经拿到的东西，或只拿用户亲手挑给它的那一份 |
 | 中 | `clipboard.read`、`clipboard.write`、`notifications.post`、`inbox.post`、`quickTransfer.status`、`hotkeys.register`、`git.repository.read`、`git.hosting.read`、`android.apps.read`、`android.logcat.read`、`apps.read`、`browser.activeTab` | 读或写用户自己的数据但不出本机；或占一组全局按键；或经宿主**只读**用户已经接上的 Git 服务；或经宿主的 adb **只读**用户连着的手机；或**只读**这台 Mac 装了哪些应用、此刻在看哪个网页 |
-| 高 | `screenshot.capture`、`network.https`、`quickTransfer.control`、`quickTransfer.send`、`process.run`、`files.read`、`terminal.run`、`process.daemon`、`system.proxy`、`network.tunnel`、`git.hosting.write` | 看得见屏幕、出得了本机、开得了端口、跑得了命令、读得了文件、以用户的身份改远端数据、改整台机器的网络出口、以管理员身份接管全部流量 |
+| 高 | `screenshot.capture`、`network.https`、`quickTransfer.control`、`quickTransfer.send`、`process.run`、`files.read`、`terminal.run`、`process.daemon`、`system.proxy`、`network.tunnel`、`network.intercept`、`git.hosting.write` | 看得见屏幕、出得了本机、开得了端口、跑得了命令、读得了文件、以用户的身份改远端数据、改整台机器的网络出口、以管理员身份接管全部流量、看得见解密后的 HTTPS 明文 |
 
 **受限执行为什么是高风险**：被允许 `process.run` 的扩展，跑出来的进程继承 Jarvis 的全部系统权限——
 用户给 Jarvis 的完全磁盘访问，那个进程也有。声明对象逐字列在授权屏上，就是为了让用户知道自己允许的到底是哪一条命令。

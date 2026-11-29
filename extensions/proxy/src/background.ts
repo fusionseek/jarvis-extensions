@@ -467,6 +467,16 @@ export class Background {
       for (;;) {
         await sleep(scheduleTickMs);
         try {
+          // 拦截器（M-13）：没在跑或换了端口就重新交一份；脚本到点重下。失败的才发横幅。
+          const maintained = await this.core.maintainIntercept();
+          if (maintained) {
+            jarvis.log.info("拦截器维护", maintained);
+            await this.refresh();
+          }
+        } catch (error) {
+          jarvis.log.warn("拦截器维护出错", errorMessage(error));
+        }
+        try {
           const preferences = await this.core.preferences();
           const schedule = (await jarvis.storage.get<Schedule>(storageKeys.schedule)) ?? { lastAttemptAt: null, lastSuccessAt: null };
           if (!isUpdateDue(schedule, preferences.updateInterval, Date.now())) continue;

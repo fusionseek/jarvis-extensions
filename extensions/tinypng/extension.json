@@ -1,7 +1,7 @@
 {
   "manifestVersion": 2,
   "id": "tinypng",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "name": "TinyPNG",
   "symbol": "leaf",
   "description": "在「文件」里长按 PNG / JPEG / WebP / AVIF，转盘上的「TinyPNG」把图交给 TinyPNG 压缩，压好的放回当前文件夹；要填 TinyPNG 的 API key。",

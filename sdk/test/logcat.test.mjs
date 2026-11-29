@@ -31,8 +31,8 @@ const rejection = async (promise) => {
   assert.fail("应该被拒绝");
 };
 
-test("SDK 是 2.18.0；开日志流是中档；行数 1000…200000", () => {
-  assert.equal(sdkVersion, "2.18.0");
+test("SDK 是 2.19.0；开日志流是中档；行数 1000…200000", () => {
+  assert.equal(sdkVersion, "2.19.0");
   assert.equal(capabilityTiers["android.logcat.read"], "medium");
   assert.equal(minimumLogcatLines, 1000);
   assert.equal(maximumLogcatLines, 200_000);

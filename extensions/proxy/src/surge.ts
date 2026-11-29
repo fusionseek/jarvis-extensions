@@ -15,6 +15,7 @@
  * - **`RULE-SET` 的地址要联网**：地址来自用户挑的文件、不是用户在设置里亲手填的，宿主不会替它放行（上一期 P-5）。这里只记下地址；
  *   拉回来的列表由 {@link convertSurgeList} 转成 sing-box 的内联规则集。
  */
+import { parseSurgeRewrite, rewriteCounts, type RewriteKind, type SurgeRewrite } from "./rewrite.js";
 import { digest } from "./store.js";
 
 // MARK: - 类型
@@ -94,6 +95,11 @@ export interface SurgeReport {
   sections: { name: string; lines: number }[];
   /** 合并之后的 sing-box 规则条数。 */
   compiledRules: number;
+  /**
+   * MITM 与改写转出了多少（jarvis-mac `specs/20261129-232136-proxy-mitm-rewrite-scripts` M-15）；没有这几段为 `null`。
+   * 旧导入里没有这一项（`undefined`）：那时这几段只数不转，重新导入一次才带上。
+   */
+  rewrite?: { mitmHosts: number; counts: Record<RewriteKind, number>; scripts: number } | null;
 }
 
 /** 一次导入的全部产物（存进扩展存储）。 */
@@ -112,6 +118,12 @@ export interface SurgeImport {
   /** 用到的 `GEOIP` 国家码（小写）。 */
   geoip: string[];
   report: SurgeReport;
+  /**
+   * `[MITM]`、`[URL Rewrite]`、`[Header Rewrite]`、`[Body Rewrite]`、`[Map Local]`、`[Script]` 转出来的（M-15）；没有这几段为 `null`。
+   * 存储里条目另外切块（`surge:rewrite:<序号>`）。旧导入没有这一项（`undefined`）：版本号不升——升了等于让每个用户的导入作废、重新挑一次文件，
+   * 而缺这一项的旧导入照样能用，只是没有改写。
+   */
+  rewrite?: SurgeRewrite | null;
 }
 
 // MARK: - 读段
@@ -622,22 +634,19 @@ export function parseHosts(lines: readonly string[], unsupported: Map<string, Un
 
 // MARK: - 整份
 
-/** 只数不抄的段：里面有凭据（`[Proxy]` 的密码、`[MITM]` 的证书口令、`[Script]` 的参数）或者是 sing-box 做不了的事。 */
+/**
+ * 只数不抄的段：里面有凭据（`[Proxy]` 的密码）或者是做不了的事。`[MITM]` 与改写几段（M-15）由 `rewrite.ts` 逐行转，
+ * 其中的证书口令（`ca-p12` / `ca-passphrase`）与转不了的脚本行仍只数不抄。
+ */
 const countOnlySections: Readonly<Record<string, string>> = {
   Proxy: "节点来自订阅：本期不从 Surge 配置导入节点",
-  MITM: "sing-box 不做 HTTPS 解密",
-  Script: "sing-box 不跑脚本",
-  "URL Rewrite": "要解开 HTTPS 正文才能改写",
-  "Header Rewrite": "要解开 HTTPS 正文才能改写",
-  "Body Rewrite": "要解开 HTTPS 正文才能改写",
-  "Map Local": "要解开 HTTPS 正文才能替换",
   "SSID Setting": "Surge 专有的环境条件",
   WireGuard: "节点来自订阅",
   Panel: "Surge 的面板",
 };
 
 /** 认得、会转的段。 */
-const handledSections = new Set(["General", "Rule", "Proxy Group", "Host", "Replica"]);
+const handledSections = new Set(["General", "Rule", "Proxy Group", "Host", "Replica", "MITM", "URL Rewrite", "Header Rewrite", "Body Rewrite", "Map Local", "Script"]);
 
 /**
  * 导入一份 Surge 配置。
@@ -660,6 +669,7 @@ export function convertSurgeProfile(text: string, sourceName: string, now: numbe
   note(parsed.final);
   const groups = resolveGroups(parseGroups(sections.get("Proxy Group") ?? []), referenced);
   const hosts = parseHosts(sections.get("Host") ?? [], unsupported);
+  const rewrite = parseSurgeRewrite(sections, (kind, reason, sample) => noteUnsupported(unsupported, kind, reason, sample ?? null));
   for (const [name, reason] of Object.entries(countOnlySections)) {
     const lines = sections.get(name)?.length ?? 0;
     if (lines > 0) unsupported.set(`[${name}]`, { kind: `[${name}]`, count: lines, samples: [], reason });
@@ -680,12 +690,14 @@ export function convertSurgeProfile(text: string, sourceName: string, now: numbe
     hosts,
     ruleSets: parsed.ruleSets,
     geoip: parsed.geoip,
+    rewrite,
     report: {
       ruleLines: parsed.count,
       converted: parsed.converted,
       unsupported: [...unsupported.values()].sort((a, b) => b.count - a.count),
       sections: [...sections].filter(([name, lines]) => name !== "" && lines.length > 0).map(([name, lines]) => ({ name, lines: lines.length })),
       compiledRules: parsed.rules.length,
+      rewrite: rewrite ? { mitmHosts: rewrite.mitm?.hostnames.length ?? 0, counts: rewriteCounts(rewrite.entries), scripts: rewrite.scripts.length } : null,
     },
   };
 }

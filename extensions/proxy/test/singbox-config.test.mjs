@@ -30,6 +30,10 @@ const {
   groupTags,
   realIPMatch,
   fakeIPRanges,
+  routePlan,
+  mitmFilter,
+  INTERCEPT_TAG,
+  ruleRows,
 } = await loadSource();
 
 const SING_BOX = "/opt/homebrew/bin/sing-box";
@@ -337,6 +341,86 @@ for (const [label, overrides] of [
     () => {
       const config = buildConfig(options({ nodes: [...jmsNodes, ...everyProtocol.nodes], ...overrides }));
       if (overrides.kernel === "tunnel") config.inbounds.unshift(hostTun(tunnelExcludeRoutes(overrides.surge)));
+      const { status, output } = singBoxCheck(config);
+      assert.equal(status, 0, output);
+      assert.doesNotMatch(output, /WARN|ERROR|FATAL|deprecated/i, output);
+    },
+  );
+}
+
+// MARK: - 交给宿主拦截器（jarvis-mac specs/20261129-232136-proxy-mitm-rewrite-scripts M-2、M-6、M-7）
+
+const interceptRouting = (overrides = {}) => ({
+  port: 51234,
+  returnPort: 9092,
+  mitm: mitmFilter(["-*.apple.example.com", "*.example.com", "api.example.org:8443", "cdn?.example.net"]),
+  quicBlock: true,
+  plainHTTP: true,
+  ...overrides,
+});
+
+test("拦截器：回流入站、http 出站；三类规则排在局域网之后、模式规则之前，都只认应用连进来的入站", () => {
+  const config = buildConfig(options({ intercept: interceptRouting() }));
+  assert.deepEqual(config.inbounds[1], { type: "mixed", tag: "intercept-in", listen: "127.0.0.1", listen_port: 9092 });
+  assert.deepEqual(config.outbounds.find((outbound) => outbound.tag === INTERCEPT_TAG), { type: "http", tag: "intercept", server: "127.0.0.1", server_port: 51234 });
+  const rules = config.route.rules;
+  const lan = rules.findIndex((rule) => rule.ip_is_private);
+  const mode = rules.findIndex((rule) => rule.clash_mode);
+  const intercepted = rules.map((rule, index) => [rule, index]).filter(([rule]) => rule.outbound === INTERCEPT_TAG || (rule.action === "reject" && rule.network === "udp"));
+  assert.ok(intercepted.length > 0);
+  assert.ok(intercepted.every(([, index]) => index > lan && index < mode), "局域网之后、模式之前");
+  assert.ok(intercepted.every(([rule]) => JSON.stringify(rule.inbound) === JSON.stringify(["mixed-in"])), "回流的 intercept-in 碰不到");
+  assert.deepEqual(rules[lan + 1], { inbound: ["mixed-in"], network: "udp", port: 443, domain_suffix: ["example.com"], domain_regex: ["^cdn.\\.example\\.net$"], action: "reject" }, "QUIC 只拦 443 那一组");
+  assert.deepEqual(rules[lan + 2], { inbound: ["mixed-in"], network: "tcp", port: [443], domain_suffix: ["example.com"], domain_regex: ["^cdn.\\.example\\.net$"], action: "route", outbound: "intercept" });
+  assert.deepEqual(rules[lan + 3], { inbound: ["mixed-in"], network: "tcp", port: [8443], domain: ["api.example.org"], action: "route", outbound: "intercept" });
+  assert.deepEqual(rules[lan + 4], { inbound: ["mixed-in"], network: "tcp", protocol: "http", action: "route", outbound: "intercept" });
+});
+
+test("拦截器：证书没被信任时没有 MITM 那几条，只留明文 HTTP；没有规则时连它也没有；QUIC 可关", () => {
+  const untrusted = buildConfig(options({ intercept: interceptRouting({ mitm: [] }) })).route.rules;
+  assert.equal(untrusted.filter((rule) => rule.outbound === INTERCEPT_TAG).length, 1);
+  assert.equal(untrusted.find((rule) => rule.outbound === INTERCEPT_TAG).protocol, "http");
+  const noRules = buildConfig(options({ intercept: interceptRouting({ mitm: [], plainHTTP: false }) }));
+  assert.equal(noRules.route.rules.filter((rule) => rule.outbound === INTERCEPT_TAG).length, 0);
+  const noQuic = buildConfig(options({ intercept: interceptRouting({ quicBlock: false }) })).route.rules;
+  assert.ok(!noQuic.some((rule) => rule.network === "udp" && rule.action === "reject"));
+});
+
+test("拦截器：TUN 下入站加 tun-in、出站绑回环（auto_detect_interface 会把出站绑到物理网卡）", () => {
+  const config = buildConfig(options({ kernel: "tunnel", intercept: interceptRouting() }));
+  assert.equal(config.outbounds.find((outbound) => outbound.tag === INTERCEPT_TAG).bind_interface, "lo0");
+  assert.ok(config.route.rules.filter((rule) => rule.outbound === INTERCEPT_TAG).every((rule) => JSON.stringify(rule.inbound) === JSON.stringify(["mixed-in", "tun-in"])));
+});
+
+test("拦截器：回流端口不合法或与本地 / 控制端口相同时抛错", () => {
+  assert.throws(() => buildConfig(options({ intercept: interceptRouting({ returnPort: 7890 }) })), /回流端口不能与/);
+  assert.throws(() => buildConfig(options({ intercept: interceptRouting({ returnPort: 80 }) })), /1024–65535/);
+  assert.throws(() => buildConfig(options({ intercept: interceptRouting({ port: 0 }) })), /拦截器端口/);
+});
+
+test("规则页：交给拦截器的几条写成 QUIC 拦截 / MITM / 明文 HTTP，目标只写域名，策略写「拦截器」", () => {
+  const plan = routePlan(options({ intercept: interceptRouting() }));
+  const rows = ruleRows(plan, {}, new Map());
+  const mine = rows.filter((row) => row.policy === "拦截器" || row.type === "QUIC 拦截");
+  assert.deepEqual(
+    mine.map((row) => [row.type, row.target, row.policy]),
+    [
+      ["QUIC 拦截", "443, example.com, ^cdn.\\.example\\.net$", "拒绝"],
+      ["MITM", "443, example.com, ^cdn.\\.example\\.net$", "拦截器"],
+      ["MITM", "8443, api.example.org", "拦截器"],
+      ["明文 HTTP", "任何主机", "拦截器"],
+    ],
+  );
+  assert.ok(mine.every((row) => row.note.length > 0));
+});
+
+for (const kernel of ["daemon", "tunnel"]) {
+  test(
+    `sing-box check 通过且没有弃用警告（拦截器 · ${kernel}）`,
+    { skip: existsSync(SING_BOX) ? false : `本机没有 ${SING_BOX}（brew install sing-box）` },
+    () => {
+      const config = buildConfig(options({ kernel, intercept: interceptRouting() }));
+      if (kernel === "tunnel") config.inbounds.unshift(hostTun([]));
       const { status, output } = singBoxCheck(config);
       assert.equal(status, 0, output);
       assert.doesNotMatch(output, /WARN|ERROR|FATAL|deprecated/i, output);

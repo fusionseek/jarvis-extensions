@@ -16,6 +16,7 @@ import {
   type BrowserActiveTab,
   type DaemonResponse,
   type DaemonStatus,
+  type InterceptStatus,
   type SystemProxyStatus,
   type TunnelStatus,
 } from "@fusionseek/jarvis-extension-sdk";
@@ -42,6 +43,7 @@ import {
   terminalProxyCommand,
   tunnelExcludeRoutes,
   type ConfigOptions,
+  type InterceptRouting,
   type KernelKind,
   type ProxyMode,
   routePlan,
@@ -66,11 +68,40 @@ import {
   type Selection,
   type TunCondition,
 } from "./status.js";
+import {
+  buildInterceptConfig,
+  hostProblem,
+  isEntryEnabled,
+  maximumScriptBytes,
+  mitmFilter,
+  normalizeRewriteState,
+  parseRewriteLine,
+  rejectedTarget,
+  rewriteKindTitles,
+  type InterceptInputs,
+  type MitmSettings,
+  type OmittedEntry,
+  type RewriteEntry,
+  type RewriteKind,
+  type RewriteState,
+  type ScriptRef,
+  type SurgeRewrite,
+} from "./rewrite.js";
 import { convertSurgeList, convertSurgeProfile, convertedCount, type ConvertedList, type SurgeImport } from "./surge.js";
 import {
   chunkItems,
   chunkNodes,
+  chunkText,
   digest,
+  manualRewriteChunkKey,
+  maximumManualHosts,
+  maximumManualRewrites,
+  scriptChunkKey,
+  surgeRewriteChunkKey,
+  utf8Length,
+  type InterceptFailure,
+  type ManualRewrite,
+  type ScriptRecord,
   ruleSetChunkKey,
   splitHeadlessRules,
   surgeRuleChunkKey,
@@ -121,10 +152,52 @@ export const allCapabilities = [
   "clipboard.write",
   "browser.activeTab",
   "files.pick",
+  "network.intercept",
 ] as const;
 
 /** 增强模式要的能力。 */
 export const tunnelCapability = "network.tunnel";
+
+/** MITM 与改写要的能力（jarvis-mac `specs/20261129-232136-proxy-mitm-rewrite-scripts` M-11）。 */
+export const interceptCapability = "network.intercept";
+
+/** 宿主拒收一项时至多重交几次（每次去掉它指出的那一项）。 */
+const maximumInterceptRetries = 5;
+
+/**
+ * MITM 与改写此刻的样子（M-16，窗口「改写」页）：导入的 + 手动的，用户的停用 / 删除，脚本下载到没有。
+ */
+export interface RewriteView {
+  /** 导入的 `[MITM]`；没导入为 `null`。 */
+  mitm: MitmSettings | null;
+  /** 手动加的域名，新的在前。 */
+  manualHosts: string[];
+  /** 此刻生效的名单（交给宿主的那一份）。 */
+  hosts: string[];
+  /** 手动的在前、导入的在后。 */
+  entries: RewriteEntry[];
+  state: RewriteState;
+  /** 规则引用到的脚本文件（去过重）。 */
+  scripts: ScriptRef[];
+  scriptRecords: Record<string, ScriptRecord>;
+  /** 偏好「脚本地址」里填了的。 */
+  scriptURLs: string[];
+  /** 开着、却没交给宿主的条目与原因（脚本没下载、宿主拒收过）。 */
+  omitted: OmittedEntry[];
+  /** 交给宿主的规则条数。 */
+  ruleCount: number;
+  /** 导入的配置早于这一版：当时 MITM 与改写只数不转，重新导入一次才带上。 */
+  legacyImport: boolean;
+}
+
+/**
+ * 一份拦截路由的摘要：两份一样 = sing-box 不必重新载入（只改了规则内容时只 `intercept.update`）。
+ * @param routing 路由；没开为 `null`。
+ * @returns 摘要；没开为 `undefined`。
+ */
+export function routingDigest(routing: InterceptRouting | null | undefined): string | undefined {
+  return routing ? digest(JSON.stringify(routing)) : undefined;
+}
 
 /** 一次读到的全部事实。 */
 export interface Snapshot {
@@ -153,12 +226,22 @@ export interface Snapshot {
   surge: StoredSurge | null;
   /** 导入配置里那些外部规则集拉没拉到。 */
   ruleSetRecords: RuleSetRecord[];
-  /** 偏好「规则集地址」里填了哪些。 */
+  /** 偏好「规则集与脚本地址」里填了哪些。 */
   ruleSetURLs: string[];
   /** 导入的策略组（`useSurgeRules` 关着时为空）。 */
   groups: GroupView[];
   /** 此刻的规则摘要：与 `control.rulesDigest` 不同 = 重新载入才用得上。 */
   rulesDigest: string;
+  /** `intercept.status`（授权了拦截代理才问）；没授权、读不出为 `null`。 */
+  intercept: InterceptStatus | null;
+  /** 拦截器最近一次起不来的原因。 */
+  interceptFailure: InterceptFailure | null;
+  /** MITM 与改写此刻的样子。 */
+  rewrite: RewriteView;
+  /** 按此刻拦截器的状态算出来的路由（规则页与「重新载入才用得上」）；没开、没在跑为 `null`。 */
+  interceptRouting: InterceptRouting | null;
+  /** 此刻的拦截路由摘要：与 `control.interceptDigest` 不同 = 重新载入才用得上。没开 MITM 为 `undefined`。 */
+  interceptDigest: string | undefined;
 }
 
 /** 一个动作的结果：给页面的那一行提示与静默指令的横幅。 */
@@ -234,6 +317,8 @@ interface RuleInputs {
   surge: SurgeImport | null;
   ruleSets: Record<string, ConvertedList>;
   digest: string;
+  /** 交给拦截器的路由（M-14）：开启 / 重新载入时由 {@link ProxyCore.ensureIntercept} 填；不在摘要里（另有 `interceptDigest`）。 */
+  intercept?: InterceptRouting | null;
 }
 
 export class ProxyCore {
@@ -267,12 +352,17 @@ export class ProxyCore {
    * @returns 完整、合法的一份。
    */
   async preferences(raw?: Record<string, unknown>): Promise<ProxyPreferences> {
-    if (raw) return normalizePreferences(raw);
-    try {
-      return normalizePreferences(await jarvis.preferences.all());
-    } catch {
-      return normalizePreferences({});
+    let preferences: ProxyPreferences;
+    if (raw) preferences = normalizePreferences(raw);
+    else {
+      try {
+        preferences = normalizePreferences(await jarvis.preferences.all());
+      } catch {
+        preferences = normalizePreferences({});
+      }
     }
+    // MITM 与改写的开关在存储里（不是偏好，见 `ProxyPreferences.mitm`）。
+    return { ...preferences, mitm: (await read<boolean>(storageKeys.mitmEnabled)) === true };
   }
 
   /**
@@ -301,7 +391,7 @@ export class ProxyCore {
     return this.urlList("subscriptions");
   }
 
-  /** 偏好「规则集地址」里的地址：导入的配置里 `RULE-SET` 的地址，用户亲手贴进来的才去拉（宿主只放行这些主机）。 */
+  /** 偏好「规则集与脚本地址」里的地址：导入的配置里 `RULE-SET` 的地址，用户亲手贴进来的才去拉（宿主只放行这些主机）。 */
   ruleSetURLs(): Promise<string[]> {
     return this.urlList("ruleSets");
   }
@@ -367,8 +457,129 @@ export class ProxyCore {
       const chunk = await read<SurgeImport["rules"]>(surgeRuleChunkKey(index));
       if (Array.isArray(chunk)) rules.push(...chunk);
     }
-    const { ruleChunks: _chunks, ...rest } = stored;
-    return { ...rest, rules };
+    const rewrite = stored.rewrite ? { mitm: stored.rewrite.mitm, scripts: stored.rewrite.scripts, entries: await this.chunks<RewriteEntry>(surgeRewriteChunkKey, stored.rewrite.chunks) } : stored.rewrite;
+    const { ruleChunks: _chunks, rewrite: _rewrite, ...rest } = stored;
+    return { ...rest, rules, ...(rewrite !== undefined ? { rewrite } : {}) };
+  }
+
+  /** 读 `count` 块数组拼起来。 */
+  private async chunks<T>(key: (index: number) => string, count: number): Promise<T[]> {
+    const items: T[] = [];
+    for (let index = 0; index < count; index += 1) {
+      const chunk = await read<T[]>(key(index));
+      if (Array.isArray(chunk)) items.push(...chunk);
+    }
+    return items;
+  }
+
+  // MARK: MITM 与改写的存储（M-16）
+
+  /** 导入的改写；没导入为 `null`，导入早于这一版为 `undefined`。 */
+  async importedRewrite(stored?: StoredSurge | null): Promise<SurgeRewrite | null | undefined> {
+    const surge = stored === undefined ? await this.storedSurge() : stored;
+    if (!surge) return null;
+    if (!surge.rewrite) return surge.rewrite;
+    return { mitm: surge.rewrite.mitm, scripts: surge.rewrite.scripts, entries: await this.chunks<RewriteEntry>(surgeRewriteChunkKey, surge.rewrite.chunks) };
+  }
+
+  /** 手动加的域名与条目。 */
+  async manualRewrite(): Promise<{ hosts: string[]; entries: RewriteEntry[] }> {
+    const record = await read<ManualRewrite>(storageKeys.rewriteManual);
+    if (!record || !Array.isArray(record.hosts)) return { hosts: [], entries: [] };
+    return { hosts: record.hosts.filter((host): host is string => typeof host === "string"), entries: await this.chunks<RewriteEntry>(manualRewriteChunkKey, record.chunks ?? 0) };
+  }
+
+  /** 写手动的那一份（条目切块，多出来的旧块删掉）。 */
+  private async writeManualRewrite(hosts: string[], entries: RewriteEntry[]): Promise<void> {
+    const previous = await read<ManualRewrite>(storageKeys.rewriteManual);
+    const blocks = chunkItems(entries);
+    for (let index = 0; index < blocks.length; index += 1) await write(manualRewriteChunkKey(index), blocks[index]);
+    for (let stale = blocks.length; stale < (previous?.chunks ?? 0); stale += 1) await remove(manualRewriteChunkKey(stale));
+    await write(storageKeys.rewriteManual, { hosts, chunks: blocks.length } satisfies ManualRewrite);
+  }
+
+  /** 用户的停用 / 删除、宿主拒收过的。 */
+  async rewriteState(): Promise<RewriteState> {
+    return normalizeRewriteState(await read(storageKeys.rewriteState));
+  }
+
+  /** 脚本的下载记录。 */
+  async scriptRecords(): Promise<Record<string, ScriptRecord>> {
+    const value = await read<Record<string, ScriptRecord>>(storageKeys.scripts);
+    return value && typeof value === "object" ? value : {};
+  }
+
+  /**
+   * 偏好「规则集与脚本地址」里的地址：用户亲手贴进来的脚本才下载、才跑（M-8）。与规则集共用这一项：偏好已经用满 16 项，
+   * 而两者是同一个意思——「这份配置里的这个地址，我同意 Jarvis 去拉」。
+   */
+  scriptURLs(): Promise<string[]> {
+    return this.urlList("ruleSets");
+  }
+
+  /** 一个脚本的源码；没下载到为 `undefined`。 */
+  private async scriptSource(record: ScriptRecord | undefined): Promise<string | undefined> {
+    if (!record || record.chunks === 0) return undefined;
+    let text = "";
+    for (let index = 0; index < record.chunks; index += 1) {
+      const chunk = await read<string>(scriptChunkKey(record.id, index));
+      if (typeof chunk !== "string") return undefined;
+      text += chunk;
+    }
+    return text;
+  }
+
+  /**
+   * 拼规则表要的东西（手动的在前）。
+   * @param preferences 偏好。
+   * @param withSources 读不读脚本源码（页面只要「下载到没有」，不必把几十 KB 读出来）。
+   */
+  private async interceptInputs(preferences: ProxyPreferences, withSources: boolean): Promise<InterceptInputs & { imported: SurgeRewrite | null | undefined; records: Record<string, ScriptRecord> }> {
+    const [imported, manual, state, records] = await Promise.all([
+      preferences.useSurgeRules ? this.importedRewrite() : Promise.resolve(null),
+      this.manualRewrite(),
+      this.rewriteState(),
+      this.scriptRecords(),
+    ]);
+    const entries = [...manual.entries, ...(imported?.entries ?? [])];
+    const scriptSources: Record<string, string> = {};
+    for (const entry of entries) {
+      const id = entry.script?.id;
+      if (!id || scriptSources[id] !== undefined || !isEntryEnabled(entry, state)) continue;
+      const record = records[id];
+      if (withSources) {
+        const source = await this.scriptSource(record);
+        if (source !== undefined && source.length > 0) scriptSources[id] = source;
+      } else if (record && record.chunks > 0 && record.bytes > 0) {
+        // 页面只看「交不交」：用一个占位的字符串代替源码，大小照记录里的算。
+        scriptSources[id] = record.bytes > maximumScriptBytes ? "x".repeat(maximumScriptBytes + 1) : "x";
+      }
+    }
+    return { upstreamPort: preferences.interceptPort, mitm: imported?.mitm ?? null, manualHosts: manual.hosts, entries, state, scriptSources, imported, records };
+  }
+
+  /**
+   * 「改写」页的那一份（不读脚本源码）。
+   * @param preferences 偏好。
+   */
+  async rewriteView(preferences: ProxyPreferences): Promise<RewriteView> {
+    const inputs = await this.interceptInputs(preferences, false);
+    const { config, omitted } = buildInterceptConfig(inputs);
+    const scripts = new Map<string, ScriptRef>();
+    for (const entry of inputs.entries) if (entry.script && !scripts.has(entry.script.id)) scripts.set(entry.script.id, entry.script);
+    return {
+      mitm: inputs.mitm,
+      manualHosts: [...inputs.manualHosts],
+      hosts: config.hosts,
+      entries: [...inputs.entries],
+      state: inputs.state,
+      scripts: [...scripts.values()],
+      scriptRecords: inputs.records,
+      scriptURLs: await this.scriptURLs(),
+      omitted,
+      ruleCount: config.rules.length,
+      legacyImport: inputs.imported === undefined && (await this.storedSurge()) !== null,
+    };
   }
 
   /** 外部规则集的记录。 */
@@ -432,7 +643,7 @@ export class ProxyCore {
     const granted = context.granted ?? (await this.granted());
     const preferences = await this.preferences(context.preferences);
     const records = await this.records();
-    const [nodes, selection, latency, control, failure, subscriptionCount, pageRules, storedSurge, ruleSetRecords, ruleSetURLs, rules] = await Promise.all([
+    const [nodes, selection, latency, control, failure, subscriptionCount, pageRules, storedSurge, ruleSetRecords, ruleSetURLs, rules, rewrite, interceptFailure] = await Promise.all([
       this.nodes(records),
       this.selection(),
       this.latency(),
@@ -444,6 +655,8 @@ export class ProxyCore {
       this.ruleSetRecords(),
       this.ruleSetURLs(),
       this.ruleInputs(preferences),
+      this.rewriteView(preferences),
+      read<InterceptFailure>(storageKeys.interceptFailure),
     ]);
     let daemon: DaemonStatus | null = null;
     let tunnel: TunnelStatus | null = null;
@@ -469,6 +682,27 @@ export class ProxyCore {
         proxy = null;
       }
     }
+    let intercept: InterceptStatus | null = null;
+    if (granted.includes(interceptCapability)) {
+      try {
+        intercept = await jarvis.intercept.status();
+      } catch {
+        intercept = null;
+      }
+    }
+    // 按此刻拦截器的状态算路由，不起、不改它：起它只在开启 / 重新载入 / 改写变了的时候（`ensureIntercept`）。
+    const wantsIntercept = granted.includes(interceptCapability) && preferences.mitm;
+    const interceptRouting: InterceptRouting | null =
+      wantsIntercept && intercept?.running && intercept.port !== undefined
+        ? {
+            port: intercept.port,
+            returnPort: preferences.interceptPort,
+            mitm: intercept.ca.state === "trusted" ? mitmFilter(rewrite.hosts) : [],
+            quicBlock: rewrite.mitm?.quicBlock ?? true,
+            plainHTTP: rewrite.ruleCount > 0,
+          }
+        : null;
+    const interceptDigest = wantsIntercept ? (routingDigest(interceptRouting) ?? "stopped") : undefined;
     const members = new Set([URLTEST_TAG, ...nodes.map((node) => node.name)]);
     const effective = members.has(selection.node) ? selection : { ...selection, node: URLTEST_TAG };
     const failed = failure && typeof failure.message === "string" ? failure : null;
@@ -502,6 +736,11 @@ export class ProxyCore {
       ruleSetURLs,
       groups: preferences.useSurgeRules ? this.groupViews(storedSurge, nodes, selection) : [],
       rulesDigest: rules.digest,
+      intercept,
+      interceptFailure: interceptFailure && typeof interceptFailure.message === "string" ? interceptFailure : null,
+      rewrite,
+      interceptRouting,
+      interceptDigest,
     };
   }
 
@@ -602,6 +841,8 @@ export class ProxyCore {
       let chinaRules = preferences.chinaRules;
       let fallback = false;
       const rules = await this.ruleInputs(preferences);
+      // 拦截器先起（M-14）：它的端口要写进这一份 sing-box 配置。起不来不挡代理，只是这一次没有改写。
+      rules.intercept = await this.ensureIntercept(granted, preferences);
       try {
         await this.startKernelReleasingOwnPorts(kernel, nodes, preferences, selection, secret, chinaRules, rules);
       } catch (error) {
@@ -618,6 +859,10 @@ export class ProxyCore {
       const parts = [kernel === "tunnel" ? "增强模式已开启 · 整机网络经过 sing-box" : `代理已开启 · 127.0.0.1:${preferences.mixedPort}`];
       if (fallback) parts.push("中国大陆规则集下载失败，这次不分流");
       if (proxy) parts.push(proxy);
+      if (preferences.mitm && granted.includes(interceptCapability) && !rules.intercept) {
+        const failure = await read<InterceptFailure>(storageKeys.interceptFailure);
+        parts.push(`拦截器没能起来：${failure?.message ?? "原因不明"}；这一次没有 MITM 与改写`);
+      }
       return { ok: true, message: parts.join("；") };
     } catch (error) {
       if ((error as { blocked?: boolean }).blocked) {
@@ -629,6 +874,8 @@ export class ProxyCore {
         await remove(storageKeys.control);
         return { ok: false, message: `${errorMessage(error)}：增强模式要装一次网络助手，再点一次打开、输入管理员密码即可` };
       }
+      // 内核没起来：为它起的拦截器也停掉，不让一个没人往里送连接的监听挂着。
+      await this.stopIntercept(granted);
       const lines = errorLines(error);
       const { message, hint } = describeFailure(lines, preferences);
       const failure: FailureRecord = { at: Date.now(), message, lines: lines.slice(-20), hint };
@@ -667,6 +914,7 @@ export class ProxyCore {
       surge: rules.surge,
       ruleSets: rules.ruleSets,
       groupSelection: selection.groups,
+      intercept: rules.intercept ?? null,
     };
     return buildConfig(options);
   }
@@ -738,6 +986,7 @@ export class ProxyCore {
       testURL: preferences.testURL,
       nodesDigest: nodesDigest(nodes),
       rulesDigest: rules.digest,
+      ...(rules.intercept ? { interceptDigest: routingDigest(rules.intercept), interceptPort: rules.intercept.port } : {}),
       startedAt: Date.now(),
       starting: true,
     };
@@ -849,6 +1098,8 @@ export class ProxyCore {
           jarvis.log.warn("增强模式没能停下", errorMessage(error));
         }
       }
+      // 内核停了再停拦截器：反过来的话中间那一下名单里的网站连不上。
+      await this.stopIntercept(granted);
       await remove(storageKeys.failure);
       await remove(storageKeys.control);
       return { ok: true, message: "代理已关闭" };
@@ -888,6 +1139,7 @@ export class ProxyCore {
       const nodes = await this.nodes();
       if (nodes.length === 0) return { ok: false, message: "没有节点：先更新订阅" };
       const rules = await this.ruleInputs(preferences);
+      rules.intercept = await this.ensureIntercept(await this.granted(), preferences);
       const chinaRules = preferences.chinaRules;
       const config = JSON.stringify(this.config(kernel, nodes, preferences, selection, control.secret, chinaRules, rules, { mixedPort: control.mixedPort, controlPort: control.controlPort }));
       if (kernel === "tunnel") await jarvis.tunnel.reload(config);
@@ -900,6 +1152,8 @@ export class ProxyCore {
         testURL: preferences.testURL,
         nodesDigest: nodesDigest(nodes),
         rulesDigest: rules.digest,
+        interceptDigest: routingDigest(rules.intercept),
+        interceptPort: rules.intercept?.port,
       } satisfies ControlRecord);
       await this.waitReady(kernel);
       await this.applySelection(selection, nodes);
@@ -1155,6 +1409,7 @@ export class ProxyCore {
       surge: rules.surge,
       ruleSets: rules.ruleSets,
       groupSelection: snapshot.selection.groups,
+      intercept: snapshot.interceptRouting,
     });
   }
 
@@ -1217,7 +1472,7 @@ export class ProxyCore {
   // MARK: 导入 Surge 配置与外部规则集
 
   /**
-   * 导入一份 Surge 配置：转换、存下（规则切块），开着就重新载入；再把「规则集地址」里已经填了的那几个拉一遍。
+   * 导入一份 Surge 配置：转换、存下（规则切块），开着就重新载入；再把「规则集与脚本地址」里已经填了的那几个拉一遍。
    * @param text 文件正文。
    * @param name 文件名。
    * @returns 结果。
@@ -1233,8 +1488,21 @@ export class ProxyCore {
     const blocks = chunkItems(imported.rules);
     for (let index = 0; index < blocks.length; index += 1) await write(surgeRuleChunkKey(index), blocks[index]);
     for (let stale = blocks.length; stale < (previous?.ruleChunks ?? 0); stale += 1) await remove(surgeRuleChunkKey(stale));
-    const { rules: _rules, ...rest } = imported;
-    await write(storageKeys.surge, { ...rest, ruleChunks: blocks.length } satisfies StoredSurge);
+    const { rules: _rules, rewrite, ...rest } = imported;
+    // MITM 与改写（M-15）：条目切块存；旧块删掉。
+    let storedRewrite: StoredSurge["rewrite"] = rewrite === undefined ? undefined : null;
+    let rewriteBlockCount = 0;
+    if (rewrite) {
+      const rewriteBlocks = chunkItems(rewrite.entries);
+      rewriteBlockCount = rewriteBlocks.length;
+      for (let index = 0; index < rewriteBlocks.length; index += 1) await write(surgeRewriteChunkKey(index), rewriteBlocks[index]);
+      storedRewrite = { mitm: rewrite.mitm, scripts: rewrite.scripts, chunks: rewriteBlocks.length };
+    }
+    for (let stale = rewriteBlockCount; stale < (previous?.rewrite?.chunks ?? 0); stale += 1) await remove(surgeRewriteChunkKey(stale));
+    await write(storageKeys.surge, { ...rest, ruleChunks: blocks.length, ...(storedRewrite !== undefined ? { rewrite: storedRewrite } : {}) } satisfies StoredSurge);
+    // 重新导入：删掉的导入域名回来、宿主拒收过的再试一次；停用的照旧（id 由原文算，同一行重新导入 id 不变）。
+    const state = await this.rewriteState();
+    await write(storageKeys.rewriteState, { ...state, removedHosts: [], broken: {} } satisfies RewriteState);
     // 不在这份配置里的外部规则集：记录与内容一并删掉。
     const records = await this.ruleSetRecords();
     const keep = new Set(imported.ruleSets.map((ref) => ref.tag));
@@ -1251,7 +1519,14 @@ export class ProxyCore {
     const granted = await this.granted();
     if (pending > 0) {
       const fetched = granted.includes("network.https") ? await this.updateRuleSets({ reload: false }) : null;
-      parts.push(fetched?.message || `${pending} 个外部规则集要联网拉：把地址贴进 设置 ›「规则集地址」`);
+      parts.push(fetched?.message || `${pending} 个外部规则集要联网拉：把地址贴进 设置 ›「规则集与脚本地址」`);
+    }
+    if (rewrite) {
+      parts.push(`MITM ${rewrite.mitm?.hostnames.length ?? 0} 个域名、改写 ${rewrite.entries.length} 条（见「改写」页）`);
+      if (rewrite.scripts.length > 0) {
+        const fetched = granted.includes("network.https") ? await this.updateScripts({ apply: false }) : null;
+        parts.push(fetched?.message || `${rewrite.scripts.length} 个脚本要下载：把地址贴进 设置 ›「规则集与脚本地址」`);
+      }
     }
     const reloaded = await this.reload();
     if (!reloaded.ok) parts.push(reloaded.message);
@@ -1263,14 +1538,358 @@ export class ProxyCore {
     const stored = await this.storedSurge();
     for (let index = 0; index < (stored?.ruleChunks ?? 0); index += 1) await remove(surgeRuleChunkKey(index));
     for (const record of await this.ruleSetRecords()) for (let index = 0; index < record.chunks; index += 1) await remove(ruleSetChunkKey(record.tag, index));
+    for (let index = 0; index < (stored?.rewrite?.chunks ?? 0); index += 1) await remove(surgeRewriteChunkKey(index));
     await remove(storageKeys.surge);
     await remove(storageKeys.ruleSets);
     const reloaded = await this.reload();
     return reloaded.ok ? { ok: true, message: "撤掉了导入的 Surge 配置，回到内置规则" } : reloaded;
   }
 
+  // MARK: MITM 与改写（jarvis-mac `specs/20261129-232136-proxy-mitm-rewrite-scripts` M-14、M-16）
+
   /**
-   * 拉一遍导入配置里的外部规则集——只拉用户贴进「规则集地址」的那些（宿主只放行用户亲手填的主机）。每个各自成败：没拉到的留着上一次的内容。
+   * 按偏好起（或更新）宿主的拦截器，交回这一份 sing-box 配置要的路由。没授权、偏好关着时停掉它、交回 `null`。
+   *
+   * 宿主拒收某一项（`invalid.argument`，`detail` 带 JSON Pointer）时把那一项记为「拒收」、去掉再交，至多 {@link maximumInterceptRetries} 次——
+   * 一条宿主编不出来的正则不该让其余几百条一起失效。其余失败记下原因、交回 `null`：代理照常开，只是这一次没有改写。
+   * @param granted 授权。
+   * @param preferences 偏好。
+   * @returns 路由；没开或起不来为 `null`。
+   */
+  async ensureIntercept(granted: readonly string[], preferences: ProxyPreferences): Promise<InterceptRouting | null> {
+    if (!granted.includes(interceptCapability) || !preferences.mitm) {
+      await this.stopIntercept(granted);
+      return null;
+    }
+    const inputs = await this.interceptInputs(preferences, true);
+    let state = inputs.state;
+    for (let attempt = 0; attempt <= maximumInterceptRetries; attempt += 1) {
+      const { config } = buildInterceptConfig({ ...inputs, state });
+      try {
+        const status = await jarvis.intercept.start(config);
+        if (!status.running || status.port === undefined) throw { message: status.error ?? "拦截器没有起来" };
+        await remove(storageKeys.interceptFailure);
+        return {
+          port: status.port,
+          returnPort: preferences.interceptPort,
+          // 本机 CA 还没被信任时不把 HTTPS 交过去（M-2 / A-4）：交过去只会让名单里的每个网站报证书错误。
+          mitm: status.ca.state === "trusted" ? mitmFilter(config.hosts) : [],
+          quicBlock: inputs.mitm?.quicBlock ?? true,
+          plainHTTP: config.rules.length > 0,
+        };
+      } catch (error) {
+        const shape = error as { code?: string; detail?: string };
+        const target = shape.code === "invalid.argument" ? rejectedTarget(shape.detail, config) : null;
+        if (target && state.broken[target.key] === undefined && attempt < maximumInterceptRetries) {
+          state = { ...state, broken: { ...state.broken, [target.key]: target.reason } };
+          await write(storageKeys.rewriteState, state);
+          jarvis.log.warn(`拦截器拒收了一项，去掉再交：${target.key}`, target.reason);
+          continue;
+        }
+        const message = errorMessage(error);
+        await write(storageKeys.interceptFailure, { at: Date.now(), message } satisfies InterceptFailure);
+        jarvis.log.warn("拦截器没能起来：代理照常开，这一次没有改写", message);
+        return null;
+      }
+    }
+    return null;
+  }
+
+  /** 停拦截器（没在跑是空操作；没授权什么都不做）。 */
+  private async stopIntercept(granted: readonly string[]): Promise<void> {
+    if (!granted.includes(interceptCapability)) return;
+    try {
+      await jarvis.intercept.stop();
+    } catch (error) {
+      jarvis.log.warn("拦截器没能停下", errorMessage(error));
+    }
+  }
+
+  /**
+   * MITM 与改写变了（开关、加删条目、导入、脚本下载到了、信任了证书、拦截器重启过）：开着就交一份新的给拦截器；
+   * 交给它的路由变了（端口、名单、信任、有没有规则）才重新载入 sing-box，只改了规则内容时不碰 sing-box。
+   * @returns 结果；没开着时为 `{ ok: true, message: "" }`。
+   */
+  async applyRewrite(): Promise<ActionResult> {
+    const granted = await this.granted();
+    const preferences = await this.preferences();
+    const control = await this.control();
+    const kernel = await this.activeKernel();
+    if (!control || !kernel) {
+      if (!preferences.mitm) await this.stopIntercept(granted);
+      return { ok: true, message: "" };
+    }
+    if (this.busy) return { ok: false, message: `${this.busy}，稍等` };
+    const routing = await this.ensureIntercept(granted, preferences);
+    if (routingDigest(routing) === control.interceptDigest) {
+      const failure = await read<InterceptFailure>(storageKeys.interceptFailure);
+      return failure ? { ok: false, message: `拦截器没能起来：${failure.message}` } : { ok: true, message: "" };
+    }
+    return this.reload();
+  }
+
+  /**
+   * 开关 MITM 与改写：记进存储，开着就当场生效（关掉时停拦截器、把那几条路由从 sing-box 里拿掉）。
+   * @param on 开不开。
+   * @returns 结果。
+   */
+  async setMitm(on: boolean): Promise<ActionResult> {
+    const granted = await this.granted();
+    if (on && !granted.includes(interceptCapability)) return { ok: false, message: "还没有授权「代理」解开 HTTPS 与改写：在「代理」里点授权" };
+    try {
+      await jarvis.storage.set(storageKeys.mitmEnabled, on);
+    } catch (error) {
+      return { ok: false, message: `没能记下开关：${errorMessage(error)}` };
+    }
+    const applied = await this.applyRewrite();
+    if (!applied.ok) return applied;
+    if (!on) return { ok: true, message: "MITM 与改写已关闭" };
+    let state: string | null = null;
+    try {
+      state = (await jarvis.intercept.status()).ca.state;
+    } catch {
+      state = null;
+    }
+    return { ok: true, message: state === "trusted" ? "MITM 与改写已打开" : "改写已打开；HTTPS 要先信任本机证书才解得开" };
+  }
+
+  /**
+   * 让这台 Mac 信任本机 CA（系统弹一次密码框），信任之后把 MITM 那几条加进 sing-box。
+   * @returns 结果。
+   */
+  async trustCertificate(): Promise<ActionResult> {
+    if (!(await this.granted()).includes(interceptCapability)) return { ok: false, message: "还没有授权「代理」解开 HTTPS 与改写" };
+    try {
+      await jarvis.intercept.trust();
+    } catch (error) {
+      if ((error as { code?: string }).code === "cancelled") return { ok: false, message: "取消了：证书没有被信任" };
+      return { ok: false, message: `没能信任证书：${errorMessage(error)}` };
+    }
+    const applied = await this.applyRewrite();
+    return applied.ok ? { ok: true, message: "这台 Mac 已信任 Jarvis 的本机证书" } : applied;
+  }
+
+  /**
+   * 撤掉信任（同样弹框），并把 MITM 那几条从 sing-box 里拿掉。
+   * @returns 结果。
+   */
+  async untrustCertificate(): Promise<ActionResult> {
+    if (!(await this.granted()).includes(interceptCapability)) return { ok: false, message: "还没有授权「代理」解开 HTTPS 与改写" };
+    try {
+      await jarvis.intercept.untrust();
+    } catch (error) {
+      if ((error as { code?: string }).code === "cancelled") return { ok: false, message: "取消了：证书仍被信任" };
+      return { ok: false, message: `没能撤销信任：${errorMessage(error)}` };
+    }
+    const applied = await this.applyRewrite();
+    return applied.ok ? { ok: true, message: "已撤销对本机证书的信任：HTTPS 不再解密" } : applied;
+  }
+
+  /**
+   * 按 Surge 写法手动加一条（与导入同一个解析器）。
+   * @param kind 哪一段。
+   * @param line 一行。
+   * @returns 结果。
+   */
+  async addRewrite(kind: RewriteKind, line: string): Promise<ActionResult> {
+    const text = line.trim();
+    if (text.length === 0) return { ok: false, message: "先写一行" };
+    const manual = await this.manualRewrite();
+    if (manual.entries.length >= maximumManualRewrites) return { ok: false, message: `手动的至多 ${maximumManualRewrites} 条` };
+    const taken = new Set(manual.entries.map((entry) => entry.id));
+    const parsed = parseRewriteLine(kind, text, "manual", taken);
+    if (!parsed.ok) return { ok: false, message: `${rewriteKindTitles[kind]}：${parsed.reason}` };
+    if (manual.entries.some((entry) => entry.line === parsed.entry.line && entry.kind === kind)) return { ok: false, message: "这一条已经有了" };
+    await this.writeManualRewrite(manual.hosts, [parsed.entry, ...manual.entries]);
+    const parts = [`加了一条${rewriteKindTitles[kind]}`];
+    if (parsed.entry.script && !(await this.scriptURLs()).includes(parsed.entry.script.url)) parts.push("脚本地址要贴进 设置 ›「规则集与脚本地址」才会下载");
+    else if (parsed.entry.script && (await this.granted()).includes("network.https")) {
+      const fetched = await this.updateScripts({ apply: false });
+      if (fetched.message) parts.push(fetched.message);
+    }
+    const applied = await this.applyRewrite();
+    if (!applied.ok) parts.push(applied.message);
+    return { ok: applied.ok, message: parts.join("；") };
+  }
+
+  /**
+   * 手动加一个 MITM 域名（排在导入的前面）。
+   * @param host 域名（Surge Host List 写法，可以带 `-` 与 `:端口`）。
+   * @returns 结果。
+   */
+  async addMitmHost(host: string): Promise<ActionResult> {
+    const value = host.trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+    const problem = hostProblem(value);
+    if (problem) return { ok: false, message: `「${value || host}」${problem}` };
+    const manual = await this.manualRewrite();
+    if (manual.hosts.some((entry) => entry.toLowerCase() === value.toLowerCase())) return { ok: false, message: "这个域名已经在名单里了" };
+    if (manual.hosts.length >= maximumManualHosts) return { ok: false, message: `手动的域名至多 ${maximumManualHosts} 个` };
+    await this.writeManualRewrite([value, ...manual.hosts], manual.entries);
+    const applied = await this.applyRewrite();
+    return applied.ok ? { ok: true, message: `MITM 名单加了 ${value}` } : applied;
+  }
+
+  /**
+   * 从名单里删一个域名：手动的直接删，导入的记进「删掉的」（重新导入后回来）。
+   * @param host 域名。
+   * @returns 结果。
+   */
+  async removeMitmHost(host: string): Promise<ActionResult> {
+    const manual = await this.manualRewrite();
+    const key = host.toLowerCase();
+    if (manual.hosts.some((entry) => entry.toLowerCase() === key)) {
+      await this.writeManualRewrite(manual.hosts.filter((entry) => entry.toLowerCase() !== key), manual.entries);
+    } else {
+      const state = await this.rewriteState();
+      if (!state.removedHosts.some((entry) => entry.toLowerCase() === key)) await write(storageKeys.rewriteState, { ...state, removedHosts: [...state.removedHosts, host] } satisfies RewriteState);
+    }
+    const applied = await this.applyRewrite();
+    return applied.ok ? { ok: true, message: `从 MITM 名单里删掉了 ${host}` } : applied;
+  }
+
+  /**
+   * 停用 / 启用一条（导入的与手动的都行）。
+   * @param id 条目 id。
+   * @param enabled 开不开。
+   * @returns 结果。
+   */
+  async setRewriteEnabled(id: string, enabled: boolean): Promise<ActionResult> {
+    const state = await this.rewriteState();
+    const disabled = state.disabled.filter((entry) => entry !== id);
+    const enabledList = state.enabled.filter((entry) => entry !== id);
+    const broken = { ...state.broken };
+    if (enabled) {
+      enabledList.push(id);
+      // 再启用就再试一次：宿主拒收过的也许是上一版的毛病。
+      delete broken[id];
+    } else {
+      disabled.push(id);
+    }
+    await write(storageKeys.rewriteState, { ...state, disabled, enabled: enabledList, broken } satisfies RewriteState);
+    const applied = await this.applyRewrite();
+    return applied.ok ? { ok: true, message: enabled ? "这一条已启用" : "这一条已停用" } : applied;
+  }
+
+  /**
+   * 删掉一条手动加的（导入的只能停用：重新导入会把它带回来）。
+   * @param id 条目 id。
+   * @returns 结果。
+   */
+  async removeRewrite(id: string): Promise<ActionResult> {
+    const manual = await this.manualRewrite();
+    if (!manual.entries.some((entry) => entry.id === id)) return { ok: false, message: "导入的条目只能停用：重新导入会把它带回来" };
+    await this.writeManualRewrite(manual.hosts, manual.entries.filter((entry) => entry.id !== id));
+    const state = await this.rewriteState();
+    const broken = { ...state.broken };
+    delete broken[id];
+    await write(storageKeys.rewriteState, { ...state, disabled: state.disabled.filter((entry) => entry !== id), enabled: state.enabled.filter((entry) => entry !== id), broken } satisfies RewriteState);
+    const applied = await this.applyRewrite();
+    return applied.ok ? { ok: true, message: "删掉了这一条" } : applied;
+  }
+
+  /**
+   * 下载规则用到的脚本——只下载用户贴进「规则集与脚本地址」的那些（M-8：贴进去 = 同意下载、同意在 Jarvis 的沙箱里跑）。
+   * 每个各自成败：没下载到的留着上一次的源码。`force` 省略时只下载过了 `script-update-interval` 的。
+   * @param options `force` 全部重下；`apply` 源码变了且开着就交给拦截器（默认要）。
+   * @returns 结果；没有脚本为 `{ ok: true, message: "" }`。
+   */
+  async updateScripts(options: { force?: boolean; apply?: boolean } = {}): Promise<ActionResult & { changed?: boolean }> {
+    const preferences = await this.preferences();
+    const inputs = await this.interceptInputs(preferences, false);
+    const refs = new Map<string, ScriptRef>();
+    for (const entry of inputs.entries) if (entry.script && !refs.has(entry.script.id)) refs.set(entry.script.id, entry.script);
+    if (refs.size === 0) return { ok: true, message: "" };
+    const allowed = new Set(await this.scriptURLs());
+    const records = { ...inputs.records };
+    const now = Date.now();
+    let fetched = 0;
+    let waiting = 0;
+    let changed = false;
+    const failures: string[] = [];
+    for (const ref of refs.values()) {
+      const before = records[ref.id];
+      const base: ScriptRecord = before ?? { id: ref.id, name: ref.name, url: ref.url, fetchedAt: null, attemptedAt: null, error: null, bytes: 0, digest: "", chunks: 0 };
+      if (!allowed.has(ref.url)) {
+        waiting += 1;
+        records[ref.id] = { ...base, error: base.chunks > 0 ? base.error : "还没贴进「规则集与脚本地址」" };
+        continue;
+      }
+      const due = options.force || base.fetchedAt === null || now - base.fetchedAt >= ref.updateInterval * 1000;
+      if (!due) continue;
+      try {
+        const response = await jarvis.net.fetch(ref.url, { method: "GET" });
+        if (response.status < 200 || response.status >= 300) throw new Error(`服务器回了 HTTP ${response.status}`);
+        const source = response.text;
+        const bytes = utf8Length(source);
+        if (bytes === 0) throw new Error("下载到的是空文件");
+        if (bytes > maximumScriptBytes) throw new Error(`脚本有 ${Math.round(bytes / 1024)} KB，超过 512 KB`);
+        const sourceDigest = digest(source);
+        const blocks = chunkText(source);
+        for (let index = 0; index < blocks.length; index += 1) await write(scriptChunkKey(ref.id, index), blocks[index]);
+        for (let stale = blocks.length; stale < base.chunks; stale += 1) await remove(scriptChunkKey(ref.id, stale));
+        changed ||= sourceDigest !== base.digest;
+        records[ref.id] = { ...base, name: ref.name, url: ref.url, fetchedAt: now, attemptedAt: now, error: null, bytes, digest: sourceDigest, chunks: blocks.length };
+        fetched += 1;
+      } catch (error) {
+        failures.push(`${ref.name}：${errorMessage(error)}`);
+        records[ref.id] = { ...base, attemptedAt: now, error: errorMessage(error) };
+      }
+    }
+    await write(storageKeys.scripts, records);
+    if (changed) {
+      // 源码换了：宿主上次拒收它的理由不一定还成立。
+      const state = await this.rewriteState();
+      const broken = { ...state.broken };
+      for (const id of refs.keys()) delete broken[id];
+      await write(storageKeys.rewriteState, { ...state, broken } satisfies RewriteState);
+    }
+    const parts: string[] = [];
+    if (fetched > 0) parts.push(`下载了 ${fetched} 个脚本`);
+    if (waiting > 0) parts.push(`${waiting} 个脚本还没贴进「规则集与脚本地址」`);
+    if (failures.length > 0) parts.push(`没下载到：${failures.join("；")}`);
+    if (changed && options.apply !== false) {
+      const applied = await this.applyRewrite();
+      if (!applied.ok) parts.push(applied.message);
+    }
+    return { ok: failures.length === 0, message: parts.join("；"), changed };
+  }
+
+  /**
+   * 后台每 30 秒一次（M-13）：开着、要改写时，拦截器没在跑或换了端口（Jarvis 那一侧重启过）就重新交一份并重新载入；脚本到点就重下。
+   * @returns 做了什么（没做为空串）。
+   */
+  async maintainIntercept(): Promise<string> {
+    const granted = await this.granted();
+    if (!granted.includes(interceptCapability)) return "";
+    const preferences = await this.preferences();
+    if (!preferences.mitm) return "";
+    const control = await this.control();
+    if (!control || control.starting || this.busy) return "";
+    if (!(await this.activeKernel())) return "";
+    let status: InterceptStatus | null = null;
+    try {
+      status = await jarvis.intercept.status();
+    } catch {
+      status = null;
+    }
+    // 先把到点的脚本下完、再交一次：两件事都要重新载入时只载入一次。
+    const parts: string[] = [];
+    let scriptsChanged = false;
+    if (granted.includes("network.https")) {
+      const scripts = await this.updateScripts({ apply: false });
+      scriptsChanged = scripts.changed === true;
+      if (scripts.message && !scripts.ok) parts.push(scripts.message);
+    }
+    if (!status?.running || status.port !== control.interceptPort || scriptsChanged) {
+      if (!status?.running || status.port !== control.interceptPort) jarvis.log.info("拦截器没在跑或换了端口：重新交一份");
+      const applied = await this.applyRewrite();
+      parts.unshift(applied.message || (scriptsChanged ? "脚本更新了" : "重新交了一份给拦截器"));
+    }
+    return parts.filter((part) => part).join("；");
+  }
+
+  /**
+   * 拉一遍导入配置里的外部规则集——只拉用户贴进「规则集与脚本地址」的那些（宿主只放行用户亲手填的主机）。每个各自成败：没拉到的留着上一次的内容。
    * @param options `reload`：拉完、内容变了且开着就重新载入（默认要）。
    * @returns 结果；没导入、没有外部规则集为 `{ ok: true, message: "" }`。
    */
@@ -1289,7 +1908,7 @@ export class ProxyCore {
       const base: RuleSetRecord = before ?? { ...ref, fetchedAt: null, attemptedAt: null, error: null, total: 0, skipped: 0, hasIP: false, chunks: 0 };
       if (!allowed.has(ref.url)) {
         waiting += 1;
-        next[ref.tag] = { ...base, error: base.chunks > 0 ? base.error : "还没贴进「规则集地址」" };
+        next[ref.tag] = { ...base, error: base.chunks > 0 ? base.error : "还没贴进「规则集与脚本地址」" };
         continue;
       }
       const now = Date.now();
@@ -1311,7 +1930,7 @@ export class ProxyCore {
     await write(storageKeys.ruleSets, next);
     const parts: string[] = [];
     if (fetched > 0) parts.push(`拉到 ${fetched} 个外部规则集`);
-    if (waiting > 0) parts.push(`${waiting} 个还没贴进「规则集地址」`);
+    if (waiting > 0) parts.push(`${waiting} 个还没贴进「规则集与脚本地址」`);
     if (failures.length > 0) parts.push(`没拉到：${failures.join("；")}`);
     if (changed && options.reload !== false) {
       const reloaded = await this.reload();

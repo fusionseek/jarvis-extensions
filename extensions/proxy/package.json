@@ -1,6 +1,6 @@
 {
   "name": "jarvis-ext-proxy",
-  "version": "1.0.6",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,6 +11,6 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@fusionseek/jarvis-extension-sdk": "^2.10.0"
+    "@fusionseek/jarvis-extension-sdk": "^2.19.0"
   }
 }

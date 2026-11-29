@@ -57,7 +57,7 @@ scene.responses = { [JMS]: { status: 200, headers: {}, text: jmsSubscription } }
 
 test("窗口多一页「规则」：当前页面、页面规则、Surge 配置、内置", async () => {
   await activate();
-  assert.deepEqual(host.latest.props.items.map((item) => item.value), ["activity", "processes", "policies", "rules"]);
+  assert.deepEqual(host.latest.props.items.map((item) => item.value), ["activity", "processes", "policies", "rules", "rewrite"]);
   await showRules();
   for (const key of ["current-page", "page-rules-section", "surge", "builtin-rules"]) assert.ok(byKey(key), key);
   assert.equal(byKey("page-rules").props.emptyState.props.title, "还没有页面规则");
@@ -74,14 +74,15 @@ test("导入 Surge 配置：宿主画打开面板（起点是 Surge 的配置目
   assert.match(byKey("surge-rules").props.value, /^3 \/ 4 条/);
   assert.equal(byKey("surge-groups").props.value, "Proxies");
   assert.ok(byKey("unsupported:USER-AGENT"));
-  assert.ok(byKey("unsupported:[MITM]"));
+  // 只有证书口令一行的 [MITM]：口令只数不读（jarvis-mac specs/20261129-232136-proxy-mitm-rewrite-scripts M-5）。
+  assert.ok(byKey("unsupported:[MITM] 证书"));
   assert.equal(byKey("rule-sets-copy").props.text, RULE_SET, "复制下来贴进设置");
   assert.equal(scene.fetches.filter((fetch) => fetch.url === RULE_SET).length, 0, "没贴进设置的地址不去拉");
   // 窗口里上一个动作的结果写在页头状态行里（jarvis-mac specs/20261029-082059-proxy-window-desktop-layout D-2）。
   assert.match(byKey("rules-header").props.subtitle, /导入了「synthetic.conf」/);
 });
 
-test("贴进「规则集地址」之后拉、转、存；页面上写明条数", async () => {
+test("贴进「规则集与脚本地址」之后拉、转、存；页面上写明条数", async () => {
   scene.ruleSetURLs = [RULE_SET];
   scene.responses[RULE_SET] = { status: 200, headers: {}, text: "DOMAIN-SUFFIX,force.example\nIP-CIDR,192.0.2.0/24,no-resolve\nUSER-AGENT,x\n" };
   await pressAction(byKey("surge"), "update-sets");

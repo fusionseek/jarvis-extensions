@@ -26,11 +26,12 @@
  * 纯数据，不碰宿主：返回一个普通对象，调用方 `JSON.stringify` 之后交给 `daemon.start` / `tunnel.start`。
  * 字段名逐个对过 sing-box 1.14 文档与源码（`option/*.go`），并在本机 `sing-box check`（1.14.4）上验过无错误、无弃用警告。
  */
-import { DIRECT_TAG, SELECTOR_TAG, URLTEST_TAG, dedupeNodeNames, reservedTags, type ProxyNode } from "./nodes.js";
+import { DIRECT_TAG, INTERCEPT_TAG, SELECTOR_TAG, URLTEST_TAG, dedupeNodeNames, reservedTags, type ProxyNode } from "./nodes.js";
+import type { MitmFilterGroup } from "./rewrite.js";
 import type { PageRule, PolicyRef } from "./rules.js";
 import { toCIDR, type ConvertedList, type GroupMember, type ImportedRule, type Policy, type SurgeImport } from "./surge.js";
 
-export { DIRECT_TAG, SELECTOR_TAG, URLTEST_TAG } from "./nodes.js";
+export { DIRECT_TAG, INTERCEPT_TAG, SELECTOR_TAG, URLTEST_TAG } from "./nodes.js";
 
 /** 出站模式：规则 / 全局 / 直连。 */
 export type ProxyMode = "rule" | "global" | "direct";
@@ -58,6 +59,33 @@ export function proxyModeFromClash(name: string): ProxyMode | null {
 
 /** `mixed` 入站的 tag。 */
 export const MIXED_INBOUND_TAG = "mixed-in";
+
+/**
+ * 拦截器回流的入站（M-2）：拦截器改完的请求经它回到 sing-box，再照常分流。与 `mixed-in` 分开，交给拦截器的那几条规则才认得出
+ * 「这是回流的、别再送回拦截器」——不靠进程名（Jarvis 换签名、改名都不影响）。
+ */
+export const INTERCEPT_INBOUND_TAG = "intercept-in";
+
+/** 宿主网络助手填的 TUN 入站的 tag（jarvis-mac `TunnelConfigGuard.tunTag`）：交给拦截器的规则在 TUN 下也认它。 */
+export const TUN_INBOUND_TAG = "tun-in";
+
+/**
+ * 交给宿主拦截器的路由（M-2、M-6、M-7）：拦截器起着时才有。
+ *
+ * - `mitm`：MITM 名单编成的超集过滤（`rewrite.ts` {@link MitmFilterGroup}）；本机 CA 还没被信任时为 `[]`——
+ *   这时把 HTTPS 交给拦截器只会让每个名单里的网站报证书错误（M-2 / A-4），只留明文 HTTP 的改写。
+ * - `quicBlock`：名单里的域名，UDP 443 直接拒绝，浏览器回落 TCP 后才进得了拦截器（Surge 的 `auto-quic-block`）。
+ * - `plainHTTP`：有至少一条规则时，嗅到的明文 HTTP（任何端口、任何域名）也交给拦截器——Surge 的改写对明文 HTTP 不要 MITM。
+ */
+export interface InterceptRouting {
+  /** 宿主拦截器监听的本机端口（`intercept.start` 交回的）。 */
+  port: number;
+  /** 回流入站 `intercept-in` 的端口（偏好「拦截器回流端口」）。 */
+  returnPort: number;
+  mitm: MitmFilterGroup[];
+  quicBlock: boolean;
+  plainHTTP: boolean;
+}
 
 /** 唯一那台 DNS 服务器（系统解析器）的 tag。 */
 export const LOCAL_DNS_TAG = "local";
@@ -152,6 +180,8 @@ export interface ConfigOptions {
   ruleSets?: Readonly<Record<string, ConvertedList>>;
   /** 导入的策略组各选了谁（组名 → 组员 tag）。 */
   groupSelection?: Readonly<Record<string, string>>;
+  /** 交给宿主拦截器的那几条（M-14）；`null` / 省略 = 没开 MITM 与改写、或拦截器没起来。 */
+  intercept?: InterceptRouting | null;
 }
 
 /**
@@ -226,6 +256,8 @@ export function systemProxyBypass(surge: Pick<SurgeImport, "general"> | null | u
  */
 export type RuleOrigin =
   | { kind: "plumbing" }
+  /** 交给宿主拦截器的（M-2）：`quic` 拒绝名单域名的 QUIC、`mitm` 名单域名交去解密、`http` 明文 HTTP 交去改写。 */
+  | { kind: "intercept"; what: "quic" | "mitm" | "http" }
   | { kind: "lan" }
   | { kind: "mode"; mode: "direct" | "global" }
   | { kind: "page" }
@@ -265,6 +297,10 @@ export function routePlan(options: ConfigOptions): RoutePlan {
   // TUN：发往 53 的查询由 sing-box 自己答（fake-ip / 分流解析），排在一切规则之前——不然一条「直连」规则会把它原样放出去。
   if (tunnel) push({ kind: "plumbing" }, { protocol: "dns", action: "hijack-dns" });
   push({ kind: "lan" }, { ip_is_private: true, domain_suffix: ["localhost", "local"], action: "route", outbound: DIRECT_TAG });
+  // 拦截器（M-2）：排在局域网之后、模式规则之前——「直连」模式下改写照样生效，与 Surge 一致。
+  if (options.intercept) {
+    for (const [what, rule] of interceptRules(options.intercept, tunnel)) push({ kind: "intercept", what }, rule);
+  }
   push({ kind: "mode", mode: "direct" }, { clash_mode: clashModeNames.direct, action: "route", outbound: DIRECT_TAG });
   push({ kind: "mode", mode: "global" }, { clash_mode: clashModeNames.global, action: "route", outbound: SELECTOR_TAG });
   push({ kind: "page" }, ...compilePageRules(options.pageRules ?? [], tags));
@@ -292,6 +328,28 @@ export function routePlan(options: ConfigOptions): RoutePlan {
     remoteSets.push(...chinaRuleSets);
   }
   return { rules, origins, final, finalFromSurge, remoteSets, inlineSets };
+}
+
+/**
+ * 交给拦截器的那几条路由规则（M-2）。都带入站条件：只认应用连进来的（`mixed-in`，TUN 下加 `tun-in`），从 `intercept-in` 回流的碰不到它们。
+ * @param routing 见 {@link InterceptRouting}。
+ * @param tunnel 是否 TUN（TUN 下才有 `tun-in` 入站：引用一个不存在的入站 tag 不报错，但写进去是噪声）。
+ * @returns （来历，规则）。
+ */
+export function interceptRules(routing: InterceptRouting, tunnel: boolean): ["quic" | "mitm" | "http", Record<string, unknown>][] {
+  const inbound = tunnel ? [MIXED_INBOUND_TAG, TUN_INBOUND_TAG] : [MIXED_INBOUND_TAG];
+  const rules: ["quic" | "mitm" | "http", Record<string, unknown>][] = [];
+  if (routing.quicBlock) {
+    for (const group of routing.mitm) {
+      if (group.ports !== null && !group.ports.includes(443)) continue;
+      rules.push(["quic", { inbound, network: "udp", port: 443, ...group.match, action: "reject" }]);
+    }
+  }
+  for (const group of routing.mitm) {
+    rules.push(["mitm", { inbound, network: "tcp", ...(group.ports ? { port: group.ports } : {}), ...group.match, action: "route", outbound: INTERCEPT_TAG }]);
+  }
+  if (routing.plainHTTP) rules.push(["http", { inbound, network: "tcp", protocol: "http", action: "route", outbound: INTERCEPT_TAG }]);
+  return rules;
 }
 
 /**
@@ -354,7 +412,10 @@ export function buildConfig(options: ConfigOptions): Record<string, unknown> {
   const config: Record<string, unknown> = {
     log: { level: "info", timestamp: true },
     dns: buildDNS({ tunnel, fakeIP, surge, chinaRules: !surge && options.chinaRules }),
-    inbounds: [{ type: "mixed", tag: MIXED_INBOUND_TAG, listen: "127.0.0.1", listen_port: options.mixedPort }],
+    inbounds: [
+      { type: "mixed", tag: MIXED_INBOUND_TAG, listen: "127.0.0.1", listen_port: options.mixedPort },
+      ...(options.intercept ? [{ type: "mixed", tag: INTERCEPT_INBOUND_TAG, listen: "127.0.0.1", listen_port: options.intercept.returnPort }] : []),
+    ],
     outbounds: [
       {
         type: "selector",
@@ -369,6 +430,10 @@ export function buildConfig(options: ConfigOptions): Record<string, unknown> {
       ...groupOutbounds,
       ...nodes.map((node) => ({ type: node.outbound.type, tag: node.name, ...cloneOutbound(node.outbound) })),
       { type: "direct", tag: DIRECT_TAG },
+      // 交给宿主拦截器（M-2）。TUN 下 `auto_detect_interface` 会把出站绑到物理网卡，连 127.0.0.1 就连不上了：显式绑回环。
+      ...(options.intercept
+        ? [{ type: "http", tag: INTERCEPT_TAG, server: "127.0.0.1", server_port: options.intercept.port, ...(tunnel ? { bind_interface: "lo0" } : {}) }]
+        : []),
     ],
     route,
     experimental: {
@@ -603,4 +668,10 @@ function validate(options: ConfigOptions): void {
   if (options.controlSecret.length === 0) throw new Error("控制口的 secret 不能为空");
   if (!/^https?:\/\/\S+$/i.test(options.testURL)) throw new Error(`延迟测试地址必须是 http(s) 地址：${options.testURL}`);
   if (!Object.prototype.hasOwnProperty.call(clashModeNames, options.mode)) throw new Error(`不认识的出站模式：${options.mode}`);
+  if (options.intercept) {
+    const { port, returnPort } = options.intercept;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`拦截器端口不合法：${port}`);
+    if (!Number.isInteger(returnPort) || returnPort < 1024 || returnPort > 65535) throw new Error(`拦截器回流端口必须是 1024–65535 之间的整数：${returnPort}`);
+    if (returnPort === options.mixedPort || returnPort === options.controlPort) throw new Error(`拦截器回流端口不能与本地端口、控制端口相同：${returnPort}`);
+  }
 }

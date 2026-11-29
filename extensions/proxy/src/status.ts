@@ -52,6 +52,16 @@ export interface ProxyPreferences {
   tunStack: TunStack;
   /** 用导入的 Surge 规则（导入过才有意义）。 */
   useSurgeRules: boolean;
+  /**
+   * MITM 与改写（jarvis-mac `specs/20261129-232136-proxy-mitm-rewrite-scripts` M-14）：开着时代理开启前先起宿主的拦截器，
+   * 名单里的 HTTPS 交给它解密，规则与脚本作用在请求与响应上。缺省关：解密是要用户自己决定的事。
+   *
+   * **不是 manifest 偏好**：偏好至多 16 项、这个扩展已经用满。真源是存储 `mitm.enabled`，开关在窗口「改写」页的页头；
+   * {@link normalizePreferences} 恒给 `false`，`ProxyCore.preferences()` 读存储补上。
+   */
+  mitm: boolean;
+  /** 拦截器回流到 sing-box 的本机端口（`intercept-in` 入站）：由控制端口推出（{@link interceptReturnPort}），不另设偏好。 */
+  interceptPort: number;
 }
 
 /** TUN 协议栈（与 SDK 的 `TunnelStack` 同一组值）。 */
@@ -73,7 +83,22 @@ export const defaultPreferences: Readonly<ProxyPreferences> = {
   dnsMode: "fakeip",
   tunStack: "mixed",
   useSurgeRules: true,
+  mitm: false,
+  interceptPort: 19092,
 };
+
+/**
+ * 拦截器回流端口：控制端口 + 2（缺省 19092），越界时 − 2；撞上本地端口再错开一位。不另设偏好（偏好已经用满 16 项），
+ * 被别的程序占着时与本地端口、控制端口一样表现为「端口被占用」——改控制端口就跟着换。
+ * @param controlPort 控制端口。
+ * @param mixedPort 本地端口。
+ * @returns 端口。
+ */
+export function interceptReturnPort(controlPort: number, mixedPort: number): number {
+  let port = controlPort + 2 <= 65535 ? controlPort + 2 : controlPort - 2;
+  if (port === mixedPort) port = port + 1 <= 65535 ? port + 1 : port - 3;
+  return port;
+}
 
 /**
  * 把宿主给的偏好读成完整、合法的一份：缺的、类型不对的、越界的一律回到默认。
@@ -107,6 +132,8 @@ export function normalizePreferences(raw: Record<string, unknown> | undefined): 
     dnsMode: source.dnsMode === "realip" ? "realip" : "fakeip",
     tunStack: source.tunStack === "system" || source.tunStack === "gvisor" ? source.tunStack : "mixed",
     useSurgeRules: flag(source.useSurgeRules, defaultPreferences.useSurgeRules),
+    mitm: false,
+    interceptPort: interceptReturnPort(port(source.controlPort, defaultPreferences.controlPort), port(source.mixedPort, defaultPreferences.mixedPort)),
   };
 }
 

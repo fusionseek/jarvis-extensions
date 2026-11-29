@@ -21,6 +21,9 @@ import type {
   DaemonStatus,
   FilesPickRequest,
   FilesPickResult,
+  InterceptConfig,
+  InterceptLogEvent,
+  InterceptStatus,
   AppIcon,
   FrontmostApp,
   HUDOptions,
@@ -917,6 +920,70 @@ export interface SystemProxyAPI {
   disable(): Promise<SystemProxyStatus>;
 }
 
+/**
+ * 拦截代理（`network.intercept`，SDK 2.19，jarvis-mac `specs/20261129-232136-proxy-mitm-rewrite-scripts` M-11）。
+ *
+ * 宿主在 `127.0.0.1` 上跑**一个**拦截代理（每个扩展至多一个），按你给的主机名单解密 HTTPS、按你给的规则表改请求与响应、
+ * 在宿主的沙箱里跑 `$request` / `$response` / `$done` 脚本，再经你指定的本机上游 HTTP 代理出去。
+ * 宿主不存规则、不认识任何配置语法；名单与规则每次整份交给它（`start` / `update`）。
+ *
+ * 证书是 Jarvis 自己的本机 CA：私钥只在登录钥匙串与 Jarvis 进程里，不经桥、不进日志。这台 Mac 信任它（`trust`）要用户输一次系统密码。
+ * CA 没被信任时拦截器照样跑，但客户端拒绝证书的主机本次会话改为透传（`status().rejectedHosts`）。
+ *
+ * 宿主兜底的停止时机：扩展停用 / 卸载 / 更新、Jarvis 退出。它不跨进程、不落盘状态：Jarvis 重启后由扩展重新 `start`。
+ */
+export interface InterceptAPI {
+  /**
+   * 起监听（系统分配端口，见返回的 `port`）。已经在跑时等同 `update`。
+   * 配置不合法（正则编不出来、超过上限、上游不是回环）→ `invalid.argument`，`detail` 带 JSON Pointer（`/rules/12/url: …`）；
+   * 钥匙串或监听失败 → `host.failure`。
+   *
+   * @param config 上游、解密名单、规则、脚本。
+   * @returns 起来之后的状态。
+   */
+  start(config: InterceptConfig): Promise<InterceptStatus>;
+  /**
+   * 整份替换名单、规则与脚本；正在进行的交换用开始时的快照，新交换用新的。没在跑时 → `host.failure`。
+   *
+   * @param config 新配置。
+   * @returns 替换之后的状态。
+   */
+  update(config: InterceptConfig): Promise<InterceptStatus>;
+  /**
+   * 停：关监听、断开全部连接。没在跑时是空操作。
+   *
+   * @returns 停之后的状态。
+   */
+  stop(): Promise<InterceptStatus>;
+  /**
+   * 此刻的状态：在不在跑、端口、CA 状态、计数、规则与脚本的命中、拒绝证书的主机。CA 的 `trusted` 是静默评估，不弹框。
+   *
+   * @returns 状态。
+   */
+  status(): Promise<InterceptStatus>;
+  /**
+   * 把本机 CA 加进登录钥匙串并设为 SSL 信任根。**系统弹一次密码框**，Promise 等到用户答复；取消 → `cancelled`。
+   * CA 还没生成时先生成。
+   *
+   * @returns 信任之后的状态。
+   */
+  trust(): Promise<InterceptStatus>;
+  /**
+   * 撤掉信任并删掉钥匙串里的证书项（同样弹框；取消 → `cancelled`）。
+   *
+   * @returns 撤销之后的状态。
+   */
+  untrust(): Promise<InterceptStatus>;
+  /**
+   * 订阅拦截日志：脚本的 `console.log` 与失败、规则执行失败、客户端拒绝证书。每 250 ms 至多一批、至多 50 条，丢最旧（`dropped`）。
+   * 订阅跟着这个会话走；后台会话持有它就常驻。
+   *
+   * @param listener 每批调一次。
+   * @returns 退订。
+   */
+  watch(listener: (event: InterceptLogEvent) => void): Unsubscribe;
+}
+
 // ---------------------------------------------------------------------------
 // Git 操作域（要入驻 Git 域：manifest `contributes.git`）
 // ---------------------------------------------------------------------------
@@ -1276,6 +1343,8 @@ export interface Jarvis {
   readonly orb: OrbAPI;
   /** SDK 2.10。 */
   readonly browser: BrowserAPI;
+  /** SDK 2.19。 */
+  readonly intercept: InterceptAPI;
   readonly git: GitAPI;
   readonly android: AndroidAPI;
   /** SDK 2.17。 */

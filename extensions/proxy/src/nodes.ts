@@ -46,7 +46,13 @@ export const URLTEST_TAG = "自动选择";
 export const DIRECT_TAG = "direct";
 
 /** 节点名不能用的名字：配置里另有同名出站。 */
-export const reservedTags: readonly string[] = [SELECTOR_TAG, URLTEST_TAG, DIRECT_TAG];
+/**
+ * 交给宿主拦截器的出站（jarvis-mac `specs/20261129-232136-proxy-mitm-rewrite-scripts` M-2）：`http` 出站指向 `127.0.0.1:<拦截器端口>`。
+ * 订阅里一个节点碰巧叫这个名字时改名，与上面三个同一条。
+ */
+export const INTERCEPT_TAG = "intercept";
+
+export const reservedTags: readonly string[] = [SELECTOR_TAG, URLTEST_TAG, DIRECT_TAG, INTERCEPT_TAG];
 
 /**
  * 给一个名字找一个还没被用过的写法：先用原名，撞了就依次试 `名 2`、`名 3` ……

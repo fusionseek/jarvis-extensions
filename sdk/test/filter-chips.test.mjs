@@ -6,8 +6,8 @@ import { createTestHost } from "../dist/testing.js";
 createTestHost({});
 const { layout, ui, sdkVersion } = await import("../dist/index.js");
 
-test("SDK 是 2.18.0", () => {
-  assert.equal(sdkVersion, "2.18.0");
+test("SDK 是 2.19.0", () => {
+  assert.equal(sdkVersion, "2.19.0");
 });
 
 test("layout.filter：三种 mode 只是给对象字面量加 kind，onChange / onRemove 原样挂着", () => {

@@ -168,11 +168,15 @@ test("报告：按类型计数、转不了的逐类带原因；凭据所在的�
   assert.match(kinds["USER-AGENT"].reason, /MITM/);
   assert.equal(kinds["URL-REGEX"].count, 1);
   assert.equal(kinds["RULE-SET,SYSTEM"].count, 1);
-  assert.equal(kinds["[MITM]"].count, 2);
-  assert.deepEqual(kinds["[MITM]"].samples, [], "[MITM] 里有证书口令：只数不抄");
+  // MITM 与改写（jarvis-mac specs/20261129-232136-proxy-mitm-rewrite-scripts M-15）：名单、302、http-response 脚本转给拦截器；证书口令只数不抄。
+  assert.equal(kinds["[MITM] 证书"].count, 1);
+  assert.deepEqual(kinds["[MITM] 证书"].samples, [], "[MITM] 的证书口令：只数不抄");
   assert.deepEqual(kinds["[Proxy]"].samples, []);
-  assert.equal(kinds["[Script]"].count, 1);
-  assert.equal(kinds["[URL Rewrite]"].count, 1);
+  assert.equal(kinds["[MITM]"], undefined, "[MITM] 不再整段只数");
+  assert.equal(kinds["[Script]"], undefined, "http-response 脚本转给拦截器");
+  assert.equal(kinds["[URL Rewrite]"], undefined, "302 转给拦截器");
+  assert.deepEqual(imported.rewrite.mitm.hostnames, ["*.example.com"]);
+  assert.deepEqual(report.rewrite, { mitmHosts: 1, counts: { url: 1, header: 0, body: 0, mapLocal: 0, script: 1 }, scripts: 1 });
   assert.equal(kinds["[Host] 通配"].count, 1);
   assert.equal(kinds["[Host] 别名"].count, 1);
   assert.ok(!JSON.stringify(imported).includes("synthetic-passphrase"), "导入结果里不能有口令");

@@ -13,6 +13,7 @@
 import type { ProxyNode } from "./nodes.js";
 import type { KernelKind } from "./singbox-config.js";
 import type { SkippedLine, SubscriptionFormat } from "./subscription.js";
+import type { RewriteEntry, SurgeRewrite } from "./rewrite.js";
 import type { HeadlessRule, SurgeImport, SurgeRuleSetRef } from "./surge.js";
 
 /** 存储里的键。 */
@@ -47,6 +48,19 @@ export const storageKeys = {
   statsToday: "stats.today",
   /** `RuleHits`：本次开启以来每个 `rule` 字段的连接数（窗口「规则」页的使用计数），与 `stats.today` 一起写。 */
   ruleHits: "ruleHits",
+  /**
+   * `ManualRewrite`：手动加的 MITM 域名与改写（jarvis-mac `specs/20261129-232136-proxy-mitm-rewrite-scripts` M-16），
+   * 条目另外切块（`rewrite.manual:<序号>`）。
+   */
+  rewriteManual: "rewrite.manual",
+  /** `RewriteState`：用户停用 / 删掉了哪些、宿主拒收过哪些。 */
+  rewriteState: "rewrite.state",
+  /** `Record<脚本 id, ScriptRecord>`：脚本下载到没有，源码另外切块（`script:<id>:<序号>`）。 */
+  scripts: "scripts",
+  /** `InterceptFailure`：拦截器最近一次起不来的原因；起来了就清掉。 */
+  interceptFailure: "intercept.failure",
+  /** `boolean`：MITM 与改写开没开（M-14）。不是偏好（偏好已经用满 16 项），开关在窗口「改写」页。 */
+  mitmEnabled: "mitm.enabled",
 } as const;
 
 /** 自己刚写的那一次增强模式开关（`storageKeys.tunSwitch`）。 */
@@ -90,8 +104,104 @@ export function ruleSetChunkKey(tag: string, index: number): string {
   return `ruleset:${tag}:${index}`;
 }
 
-/** 存储里的导入结果：规则不在这里（切块存），只留块数。 */
-export type StoredSurge = Omit<SurgeImport, "rules"> & { ruleChunks: number };
+/**
+ * 导入的改写条目的一块（M-15）。
+ * @param index 第几块。
+ * @returns 键。
+ */
+export function surgeRewriteChunkKey(index: number): string {
+  return `surge:rewrite:${index}`;
+}
+
+/**
+ * 手动加的改写条目的一块（M-16）。
+ * @param index 第几块。
+ * @returns 键。
+ */
+export function manualRewriteChunkKey(index: number): string {
+  return `rewrite.manual:${index}`;
+}
+
+/**
+ * 一个脚本源码的一块。
+ * @param id 脚本 id（`js-<摘要>`）。
+ * @param index 第几块。
+ * @returns 键。
+ */
+export function scriptChunkKey(id: string, index: number): string {
+  return `script:${id}:${index}`;
+}
+
+/** 存储里的改写：条目切块存，只留块数。 */
+export type StoredRewrite = Omit<SurgeRewrite, "entries"> & { chunks: number };
+
+/** 存储里的导入结果：规则与改写条目不在这里（切块存），只留块数。 */
+export type StoredSurge = Omit<SurgeImport, "rules" | "rewrite"> & { ruleChunks: number; rewrite?: StoredRewrite | null };
+
+/** 手动加的那些（存储 `rewrite.manual`）。 */
+export interface ManualRewrite {
+  /** MITM 域名，新的在前。 */
+  hosts: string[];
+  /** 条目的块数（`rewrite.manual:<序号>`）。 */
+  chunks: number;
+}
+
+/** 手动至多加多少：与导入的加起来仍受宿主 2000 条上限管，这里只防止一个输入框长出一份配置。 */
+export const maximumManualRewrites = 300;
+export const maximumManualHosts = 500;
+
+/** 一个脚本此刻的样子（存储 `scripts`）。 */
+export interface ScriptRecord {
+  id: string;
+  name: string;
+  url: string;
+  /** 最近一次下载到的时刻；从没下载到为 `null`。 */
+  fetchedAt: number | null;
+  attemptedAt: number | null;
+  /** 最近一次没下载到的原因；下载到了为 `null`。没下载到时源码仍是上一次的那一份。 */
+  error: string | null;
+  /** 源码的 UTF-8 字节数与摘要（摘要变了 = 要交一份新的给宿主）。 */
+  bytes: number;
+  digest: string;
+  chunks: number;
+}
+
+/** 拦截器最近一次起不来（存储 `intercept.failure`）。 */
+export interface InterceptFailure {
+  at: number;
+  message: string;
+}
+
+/**
+ * 把一段文字切成每块不超过 `maxBytes`（按 JSON 编码后的 UTF-8 字节）的几块：脚本源码有几十 KB，单个存储键放不下。
+ * 按字符切、不切开代理对；块里的转义（`\n`、`\"`）按两个字节算。
+ * @param text 文字。
+ * @param maxBytes 每块上限。
+ * @returns 块。
+ */
+export function chunkText(text: string, maxBytes: number = maximumChunkBytes): string[] {
+  const chunks: string[] = [];
+  let current = "";
+  let size = 2;
+  for (const character of text) {
+    const code = character.codePointAt(0) ?? 0;
+    const cost = character === '"' || character === "\\" || code < 0x20 ? 6 : code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    if (size + cost > maxBytes && current.length > 0) {
+      chunks.push(current);
+      current = "";
+      size = 2;
+    }
+    current += character;
+    size += cost;
+  }
+  if (current.length > 0 || chunks.length === 0) chunks.push(current);
+  return chunks;
+}
+
+/** 改写条目切块（与节点同一个上限）。 */
+export function chunkRewriteEntries(entries: readonly RewriteEntry[]): RewriteEntry[][] {
+  return chunkItems(entries);
+}
 
 /** 一个外部规则集此刻的样子。 */
 export interface RuleSetRecord extends SurgeRuleSetRef {
@@ -509,6 +619,13 @@ export interface ControlRecord {
   nodesDigest: string;
   /** 起（或重新载入）这一份时的规则摘要：页面规则、导入的配置、外部规则集、DNS 模式。与此刻的不同 = 重新载入才用得上。 */
   rulesDigest?: string;
+  /**
+   * 这一份配置里交给拦截器的那几条路由的摘要（端口、MITM 名单、有没有改写，M-14）：与此刻算出来的不同 = 要重新载入 sing-box；
+   * 只改了规则内容（命中路由不变）时只 `intercept.update`，不碰 sing-box。没开 MITM 为 `undefined`。
+   */
+  interceptDigest?: string;
+  /** 这一份配置里拦截器的端口（宿主分配；拦截器重启后会变）。 */
+  interceptPort?: number;
   startedAt: number;
   /** 还在等它就绪：这期间的退出由正在开启的那个会话自己报，后台不另发横幅。 */
   starting: boolean;

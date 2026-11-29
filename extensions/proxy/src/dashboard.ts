@@ -1,5 +1,5 @@
 /**
- * 窗口：左边栏「活动 / 进程 / 策略 / 规则」四页（jarvis-mac `specs/20261028-191224-git-push-error-proxy-dashboard-issue-links` P-3，
+ * 窗口：左边栏「活动 / 进程 / 策略 / 规则 / 改写」几页（jarvis-mac `specs/20261028-191224-git-push-error-proxy-dashboard-issue-links` P-3，
  * 版式按 `specs/20261029-082059-proxy-window-desktop-layout` D-7 重做）。
  *
  * 仓库主人要的是 Surge 那种仪表盘：活动页一眼看到开没开、走哪条线、此刻多快、今天走了多少、谁在用；进程页看每个程序；
@@ -25,6 +25,7 @@ import {
   subscriptionsSection,
   surgeSection,
 } from "./page.js";
+import { rewritePage } from "./rewrite-page.js";
 import { ruleRows } from "./rule-table.js";
 import type { Session, TrafficScope, WindowView } from "./session.js";
 import { terminalProxyCommand, type ProxyMode } from "./singbox-config.js";
@@ -38,6 +39,7 @@ export const sidebarItems: readonly { value: WindowView; title: string; symbol: 
   { value: "processes", title: "进程", symbol: "cpu" },
   { value: "policies", title: "策略", symbol: "point.3.connected.trianglepath.dotted" },
   { value: "rules", title: "规则", symbol: "list.bullet.rectangle" },
+  { value: "rewrite", title: "改写", symbol: "wand.and.stars" },
 ];
 
 /** 出站模式在窗口里的叫法（仓库主人原话：直接连接、全局代理、规则代理），先后按「越来越多地经过节点」排。 */
@@ -94,6 +96,8 @@ function pageOf(session: Session, snapshot: Snapshot): UINode {
       return ui.scroll({ key: "page:policies", children: policiesPage(session, snapshot) });
     case "rules":
       return ui.scroll({ key: "page:rules", children: rulesPage(session, snapshot) });
+    case "rewrite":
+      return ui.scroll({ key: "page:rewrite", children: rewritePage(session, snapshot) });
     default:
       return ui.scroll({ key: "page:activity", children: activityPage(session, snapshot) });
   }

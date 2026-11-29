@@ -535,6 +535,54 @@ manifest 写 `process.tunnel: { "executable": "sing-box" }`（本期只认 sing-
 | 与系统代理 | 可以共存：`systemProxy.enable` 认「在跑的常驻进程**或** TUN 内核」 | 与 Surge 增强模式相同：认系统代理的应用少绕一次 TUN |
 | 卸载网络助手 | 只在宿主的设置里（设置 · 扩展 · 它那块「网络助手」一行），扩展做不了 | root 的东西，用户必须总能自己卸掉 |
 
+### 拦截代理（`network.intercept`，SDK 2.19）
+
+`network.intercept`（**高风险**）：宿主在 `127.0.0.1` 上跑**一个**拦截代理（每个扩展至多一个），按你给的主机名单解密 HTTPS、按你给的声明式规则表改请求与响应、
+在宿主的沙箱里跑 `$request` / `$response` / `$done` 脚本，再经你指定的本机上游 HTTP 代理出去（jarvis-mac `specs/20261129-232136-proxy-mitm-rewrite-scripts` M-1…M-13）。
+宿主**不存规则、不认识任何配置语法**：名单与规则每次整份交给它；Surge 写法的解析、要把哪些连接交给它（比如 sing-box 的路由）都是扩展自己的事。
+
+| 方法 | 说明 |
+| --- | --- |
+| `intercept.start(config)` | 起监听（系统分配端口，见返回的 `port`）；已在跑等同 `update`。`config = { upstream: { host: 127.0.0.1 / ::1 / localhost, port }, hosts, verifyUpstream?, rules, scripts }` |
+| `intercept.update(config)` | 整份替换：正在进行的交换用开始时的快照，新交换用新的。没在跑 → `host.failure` |
+| `intercept.stop()` | 关监听、断开全部连接；没在跑是空操作 |
+| `intercept.status()` | `{ running, port?, ca: { state: missing / untrusted / trusted, commonName?, sha256?, notAfter? }, counters, rules: [{ id, hits, failures, … }], scripts: [{ id, runs, failures, timeouts, stuck, … }], rejectedHosts, error? }` |
+| `intercept.trust()` / `untrust()` | 把本机 CA 设为 / 撤掉这台 Mac 的 SSL 信任根：**系统弹一次密码框**，Promise 等到用户答复；取消 → `cancelled` |
+| `intercept.watch(listener) → Unsubscribe` | 拦截日志（脚本的 `console.log` 与失败、规则失败、客户端拒绝证书）：每 250 ms 至多一批、至多 50 条，丢最旧；退订走 `intercept.unsubscribe` |
+
+规则（`rules[]`，`{ id, phase: request / response, url, methods?, enabled?, action }`）：
+
+| 动作 | 阶段 | 做什么 |
+| --- | --- | --- |
+| `rewriteURL { replacement }` | 请求 | 在完整 URL 上做正则替换（**只换匹配到的那一段**，`$1` 引用分组），改目标与 Host |
+| `redirect { status, replacement }` | 请求 | 同样替换后回 301 / 302 / 303 / 307 / 308 |
+| `reject { status, body }` | 请求 | 不连上游，回 `status` 与 `empty` / `gif`（1×1）/ `jsonObject`（`{}`）/ `jsonArray`（`[]`） |
+| `mock { status, headers?, body: { encoding: text / base64 / gif, data } }` | 请求 | 直接回应（Map Local） |
+| `header { operation, name, value?, pattern? }` | 两者 | `add` 追加、`delete` 删掉全部同名、`replace` 存在才替换、`replaceRegex` 存在才在值上做 `pattern → value`；不许动 `Content-Length` / `Transfer-Encoding` |
+| `body { replacements: [{ pattern, replacement }] }` | 两者 | 依次作用在解开 `Content-Encoding` 之后的 UTF-8 正文上（`^` / `$` 按行）；不是 UTF-8 跳过 |
+| `script { script, requiresBody?, binaryBody?, maxSize?, timeout?, argument? }` | 两者 | 交给 `scripts[]` 里那段脚本；超时省略 = 5 秒 |
+
+执行顺序（照 Surge）：请求阶段 header（全部命中依次）→ rewriteURL / redirect / reject（第一条命中）→ mock（第一条）→ body（全部）→ script（第一条）；
+响应阶段 header → body → script（第一条）。`url` 是 ICU 正则，比对完整 URL（`scheme://host[:非默认端口]/path?query`）。
+
+| 规则 | 值 | 为什么 |
+| --- | --- | --- |
+| 名单 | Surge Host List：`*` / `?` 通配、`-` 排除、**按顺序第一条命中为准**、不带端口 = 443、`:端口`、`:0` = 所有端口 | 宿主是权威：名单外的 CONNECT 原样透传，服务端先说话的协议不等客户端开口 |
+| 明文 HTTP | 名单外的连接在**有规则时**先等第一段（≤ 2 秒）：HTTP 方法开头就按明文解析、走规则；否则透传 | 改写对明文 HTTP 不需要解密 |
+| 证书 | Jarvis 自己的本机 CA（RSA 2048，5 年）；私钥只在登录钥匙串与 Jarvis 进程里，不经桥、不进日志；叶证书按主机现签 | 不读任何配置文件里的 CA：一份 `.conf` 里的私钥不该经过扩展 |
+| 没被信任 | 拦截器照样跑；客户端拒绝证书的主机本次会话改为透传（`rejectedHosts`） | 不把一个网站弄成打不开又没有解释 |
+| HTTP 版本 | 解密后两头只协商 `http/1.1`；`101` 之后原样搬运 | 只说 h2 的服务（gRPC）放进名单会坏 |
+| 缓冲 | 只有命中的规则要正文时才缓冲：请求 ≤ 8 MiB、响应 ≤ 10 MiB，超了原样流过 | — |
+| 脚本 | 每次执行一个新的 JavaScriptCore 上下文，经典脚本（非严格模式）；全局只有 Surge 那一套（`$request`、`$response` 只在响应阶段、`$done`、`$httpClient`、`$persistentStore`、`$notification`、`$argument`、`$script`、`$environment`、`console`、`setTimeout`）；`$task` / `$prefs` / `require` 一律不定义 | 跨平台脚本靠它们认环境，多一个就两条路径都跑 |
+| 脚本失败 | 抛错、超时、不调 `$done`、交回的东西不合法 → 原样放行并记一笔；跑飞（死循环）的脚本标为 `stuck`，之后命中直接放行，直到拦截器重启 | JavaScriptCore 没有公开的执行超时，抢占不了 |
+| `$httpClient` | 宿主代发，经同一个上游代理；单次 ≤ 30 秒、响应 ≤ 5 MiB、每次执行 ≤ 16 次 | 与 Surge 一样受分流规则管 |
+| `$persistentStore` | 宿主替这个扩展记（`<id>#host` 命名空间）：≤ 256 键、单值 ≤ 1 MiB；卸载并删数据时一起删 | 扩展自己读不到也改不了 |
+| `$notification` | 这个扩展声明了 `notifications.post` 才发，否则只记日志 | — |
+| 上限 | 名单 ≤ 2000、规则 ≤ 2000、单条正则 ≤ 4 KiB、脚本 ≤ 32 个且每个 ≤ 512 KiB；超了整份拒收（`invalid.argument` + JSON Pointer） | 不静默截断 |
+| 生命周期 | 扩展停用 / 卸载 / 更新、Jarvis 退出时宿主停；不跨进程、不落盘状态 | Jarvis 重启后由扩展重新 `start` |
+
+高风险：被解密网站的请求与响应（含登录态、表单）全部以明文经过你给的规则与脚本。
+
 ### 浏览器（SDK 2.10）
 
 #### `browser.activeTab` — 读取浏览器当前页

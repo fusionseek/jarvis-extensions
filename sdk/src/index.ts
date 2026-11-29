@@ -18,7 +18,7 @@
  *
  * 能力按命名空间挂在 `jarvis` 上；Android 操作域（`jarvis.android`，SDK 2.4）不是域、不入驻任何东西，只是两项能力；
  * 本机应用（`jarvis.apps`，SDK 2.5）同样只是一项能力 `apps.read`；常驻进程（`jarvis.daemon`）与系统代理（`jarvis.systemProxy`，SDK 2.9）也是；
- * TUN 增强模式（`jarvis.tunnel`）、浏览器当前页（`jarvis.browser`）、挑文件（`jarvis.files.pick`，SDK 2.10）也是。
+ * TUN 增强模式（`jarvis.tunnel`）、浏览器当前页（`jarvis.browser`）、挑文件（`jarvis.files.pick`，SDK 2.10）也是；拦截代理（`jarvis.intercept`，SDK 2.19）也是。
  *
  * 悬浮球不是可入驻的域：SDK 2.10 起扩展可以经 `jarvis.orb.update` 在收起态的球上画一层读数（manifest `contributes.orb`），但手势、动画与状态仍是固定的。
  */
@@ -56,6 +56,21 @@ export type {
   FilesPickRequest,
   AppIcon,
   FilesPickResult,
+  InterceptCAState,
+  InterceptConfig,
+  InterceptHeader,
+  InterceptLogEntry,
+  InterceptLogEvent,
+  InterceptMockBody,
+  InterceptPhase,
+  InterceptRejectBody,
+  InterceptRule,
+  InterceptRuleAction,
+  InterceptRuleID,
+  InterceptRuleStats,
+  InterceptScript,
+  InterceptScriptStats,
+  InterceptStatus,
   FrontmostApp,
   HostEvent,
   HUDOptions,
@@ -103,7 +118,7 @@ export type {
 export { bridgeProtocolVersion } from "./bridge.js";
 
 /** SDK 版本。主版本必须与宿主运行时一致。 */
-export const sdkVersion = "2.18.0";
+export const sdkVersion = "2.19.0";
 
 /** 一面的实现：工具箱页面、原地弹窗或窗口标签。 */
 export interface PageDefinition {
@@ -699,6 +714,7 @@ const call = {
   systemProxy: namespaced("systemProxy"),
   tunnel: namespaced("tunnel"),
   browser: namespaced("browser"),
+  intercept: namespaced("intercept"),
   inputSources: namespaced("inputSources"),
   frontmostApp: namespaced("frontmostApp"),
   hud: namespaced("hud"),
@@ -965,6 +981,16 @@ export const jarvis: Jarvis = {
     activeTab: () => call.browser("activeTab"),
     // SDK 2.13（jarvis-mac `specs/20261030-234919-input-source-site-rules` S-1）：退订走 `browser.unsubscribe`。
     watchActiveTab: (listener) => runtime.subscribe("browser", "watchActiveTab", listener as (payload: unknown) => void),
+  },
+  // 拦截代理（SDK 2.19，jarvis-mac `specs/20261129-232136-proxy-mitm-rewrite-scripts` M-11）：退订走 `intercept.unsubscribe`。
+  intercept: {
+    start: (config) => call.intercept("start", config),
+    update: (config) => call.intercept("update", config),
+    stop: () => call.intercept("stop"),
+    status: () => call.intercept("status"),
+    trust: () => call.intercept("trust"),
+    untrust: () => call.intercept("untrust"),
+    watch: (listener) => runtime.subscribe("intercept", "watch", listener as (payload: unknown) => void),
   },
   git: {
     repositories: () => call.git("repositories"),

@@ -1,7 +1,7 @@
 {
   "manifestVersion": 2,
   "id": "logcat",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "name": "Logcat",
   "symbol": "iphone.gen3",
   "description": "经 adb 实时看连着的安卓手机或模拟器的日志：默认留最近 1 万行（可调），按进程、级别过滤，再用筛选 chip 加标签、排除标签、正文与整行正则，在显示出来的行里搜索。一秒上千行也不卡——日志由 Jarvis 直接画，正文不经过扩展。",

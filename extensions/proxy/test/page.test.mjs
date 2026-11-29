@@ -54,7 +54,7 @@ async function reset() {
   storage.map.delete("failure");
 }
 
-test("没授权：一张说明卡，按「授权」一次问完全部九项", async () => {
+test("没授权：一张说明卡，按「授权」一次问完全部十项", async () => {
   await reset();
   scene.granted = [];
   await activate();
@@ -301,7 +301,7 @@ test("窗口：左边栏活动 / 进程 / 策略 / 规则（jarvis-mac specs/202
   await activate("window");
   const root = host.latest;
   assert.equal(root.kind, "sidebar", "窗口的根是侧栏");
-  assert.deepEqual(root.props.items.map((item) => item.value), ["activity", "processes", "policies", "rules"]);
+  assert.deepEqual(root.props.items.map((item) => item.value), ["activity", "processes", "policies", "rules", "rewrite"]);
   assert.equal(root.props.value, "activity");
   assert.equal(root.children.length, 1, "侧栏下恰好一页");
   assert.equal(root.children[0].kind, "scroll");

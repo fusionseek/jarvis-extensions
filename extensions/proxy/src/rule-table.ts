@@ -12,7 +12,7 @@
  *
  * 所以按「动作 + 条件的键集合 + 每个键的值」认回是哪一条：值对不上（进程名里有空格，方括号里分不清）时退到「动作 + 键集合」的第一条。
  */
-import { DIRECT_TAG, SELECTOR_TAG } from "./nodes.js";
+import { DIRECT_TAG, INTERCEPT_TAG, SELECTOR_TAG } from "./nodes.js";
 import type { RoutePlan, RuleOrigin } from "./singbox-config.js";
 
 /** 表里的一行。 */
@@ -145,6 +145,7 @@ export function policyColumn(action: string): string {
   if (action === "reject") return "拒绝";
   const tag = action.slice("route(".length, -1);
   if (tag === DIRECT_TAG) return "直连";
+  if (tag === INTERCEPT_TAG) return "拦截器";
   return tag;
 }
 
@@ -163,6 +164,12 @@ function noteOf(origin: RuleOrigin): string {
       return "Surge 的 FINAL";
     case "china":
       return "内置：中国大陆直连";
+    case "intercept":
+      return origin.what === "quic"
+        ? "MITM 名单里的域名不走 QUIC：浏览器回落 TCP 才进得了拦截器"
+        : origin.what === "mitm"
+          ? "MITM 名单：交给 Jarvis 拦截器解密、改写"
+          : "明文 HTTP：交给 Jarvis 拦截器改写";
     default:
       return "";
   }
@@ -206,12 +213,17 @@ export function ruleRows(plan: RoutePlan, hits: Readonly<Record<string, number>>
     const signature = signatureOf(rule);
     if (!signature || origin.kind === "plumbing") continue;
     const type =
-      rule.type === "logical"
+      origin.kind === "intercept"
+        ? { quic: "QUIC 拦截", mitm: "MITM", http: "明文 HTTP" }[origin.what]
+        : rule.type === "logical"
         ? String(rule.mode ?? "and").toUpperCase()
         : signature.keys.length === 0
           ? "FINAL"
           : [...new Set(signature.keys.filter((key) => !(origin.kind === "lan" && key === "domain_suffix")).map((key) => typeTitles[key] ?? key.toUpperCase()))].join(" + ");
-    rows.push({ id: rows.length + 1, type, target: targetOf(signature.values, titles), policy: policyColumn(signature.action), hits: counts.get(index) ?? 0, note: noteOf(origin) });
+    // 交给拦截器的那几条：目标一列只写域名（入站、网络是管道，不是用户关心的条件）；整个名单都匹配（`*`）时写「全部」。
+    const values = origin.kind === "intercept" ? new Map([...signature.values].filter(([key]) => !["inbound", "network", "protocol"].includes(key))) : signature.values;
+    const target = origin.kind === "intercept" && ![...values.keys()].some((key) => key !== "port") ? (origin.what === "http" ? "任何主机" : "全部域名") : targetOf(values, titles);
+    rows.push({ id: rows.length + 1, type, target, policy: policyColumn(signature.action), hits: counts.get(index) ?? 0, note: noteOf(origin) });
   }
   rows.push({
     id: rows.length + 1,

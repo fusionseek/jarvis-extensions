@@ -111,7 +111,13 @@ export type CapabilityID =
    * 订阅前台浏览器的当前页（SDK 2.13，jarvis-mac `specs/20261030-234919-input-source-site-rules` S-1）：浏览器成为前台、换标签、翻页时推地址与标题。
    * 读法同 `browser.activeTab`（经「自动化」）；换标签就知道要 Jarvis 有辅助功能，没有时只在切到浏览器时读。持续知道看过的每一页，接近浏览记录，高档。
    */
-  | "browser.activeTab.watch";
+  | "browser.activeTab.watch"
+  /**
+   * 拦截代理（SDK 2.19，jarvis-mac `specs/20261129-232136-proxy-mitm-rewrite-scripts` M-11）：宿主在 `127.0.0.1` 上跑一个拦截代理，
+   * 按扩展给的主机名单解密 HTTPS（Jarvis 自己的本机 CA，私钥不出 Jarvis）、按扩展给的声明式规则表改请求与响应，
+   * 在宿主的沙箱里跑 `$request` / `$response` / `$done` 脚本，再经扩展指定的本机上游代理出去。宿主不存规则、不认识任何配置语法。
+   */
+  | "network.intercept";
 
 /** 授权屏按风险分组；一档一个标签，颜色由宿主决定。 */
 export type CapabilityTier = "low" | "medium" | "high";
@@ -137,6 +143,8 @@ export type CapabilityTier = "low" | "medium" | "high";
  *
  * SDK 2.17：开手机日志流是中——日志里可能有应用打出来的 token，但它们只画在用户自己的屏幕上：
  * 行不进扩展，扩展拿不到、也就发不出去（与 `android.apps.read` 同一档）。
+ *
+ * SDK 2.19：拦截代理是高——被解密网站的请求与响应（含登录态、表单）全部以明文经过扩展给的规则与脚本。
  */
 export const capabilityTiers: Readonly<Record<CapabilityID, CapabilityTier>> = {
   "system.openURL": "low",
@@ -176,6 +184,7 @@ export const capabilityTiers: Readonly<Record<CapabilityID, CapabilityTier>> = {
   "network.tunnel": "high",
   "git.hosting.write": "high",
   "browser.activeTab.watch": "high",
+  "network.intercept": "high",
 };
 
 /** 一项能力申请。 */

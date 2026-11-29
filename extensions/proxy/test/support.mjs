@@ -15,7 +15,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 export const extensionRoot = join(here, "..");
 
 /**
- * 现编 `src/` 的纯模块（`nodes`、`subscription`、`singbox-config`、`clash`、`store`、`status`、`surge`、`rules`、`traffic`、`stats`、`rule-table`）。
+ * 现编 `src/` 的纯模块（`nodes`、`subscription`、`singbox-config`、`clash`、`store`、`status`、`surge`、`rules`、`traffic`、`stats`、`rule-table`、`rewrite`）。
  * @returns 模块命名空间。
  */
 export async function loadSource() {
@@ -33,6 +33,7 @@ export async function loadSource() {
         'export * from "./src/traffic.ts";',
         'export * from "./src/stats.ts";',
         'export * from "./src/rule-table.ts";',
+        'export * from "./src/rewrite.ts";',
       ].join("\n"),
       resolveDir: extensionRoot,
       loader: "ts",

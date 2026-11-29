@@ -56,7 +56,7 @@ import type {
   TunnelStartRequest,
   TunnelStatus,
 } from "./bridge.js";
-import type { NetFetchRequest } from "./bridge.js";
+import type { InterceptCAState, InterceptConfig, InterceptLogEvent, InterceptRuleStats, InterceptScriptStats, InterceptStatus, NetFetchRequest } from "./bridge.js";
 import type { AndroidApp, AndroidAppDetail, AndroidAppScope, AndroidDevice, AndroidProcess, AndroidTool, JarvisErrorShape, NetResponse, NetSaveTarget } from "./capabilities.js";
 import { maximumAndroidAppDetailsPerCall, maximumLogcatLines, minimumLogcatLines } from "./capabilities.js";
 import type { ServicePoint } from "./manifest.js";
@@ -1555,6 +1555,264 @@ export function fakeNet(options: { hosts: string[]; reply?: FakeNet["reply"] }):
     saved,
     failNext(error) {
       pendingFailure = error;
+    },
+  };
+  return fake;
+}
+
+// ---------------------------------------------------------------------------
+// 拦截代理的替身（SDK 2.19，jarvis-mac `specs/20261129-232136-proxy-mitm-rewrite-scripts` M-11）
+// ---------------------------------------------------------------------------
+
+/** `fakeIntercept()` 收到的一次调用（含被拒的）。 */
+export interface FakeInterceptCall {
+  method: "start" | "update" | "stop" | "status" | "trust" | "untrust";
+  config?: InterceptConfig;
+  error?: JarvisErrorShape;
+}
+
+/** 拦截代理的替身。字段都可以在测试之间改，下一次调用读到的就是改过的。 */
+export interface FakeIntercept {
+  /** 交给 `createTestHost({ async })` 的桩：`intercept.start` / `update` / `stop` / `status` / `trust` / `untrust` / `watch` / `unsubscribe`。 */
+  readonly stubs: Record<string, AsyncStub>;
+  /** 每一次调用，按先后。 */
+  readonly calls: FakeInterceptCall[];
+  /** 在不在跑。 */
+  running: boolean;
+  /** `start` 交回的端口。 */
+  port: number;
+  /** 本机 CA 的状态：`trust` 成功后变 `trusted`、`untrust` 后变 `untrusted`；`start` 时 `missing` 变 `untrusted`（宿主第一次用时生成）。 */
+  caState: InterceptCAState;
+  /** 最近一次被收下的配置；还没 `start` 过为 `undefined`。 */
+  readonly config: InterceptConfig | undefined;
+  /** 状态里回报的命中与拒绝证书的主机（测试直接改）。 */
+  rules: InterceptRuleStats[];
+  scripts: InterceptScriptStats[];
+  rejectedHosts: string[];
+  /** 下一次 `start` 以 `error` 拒绝（只一次）：演「端口 / 钥匙串失败」。 */
+  failNextStart(error: JarvisErrorShape): void;
+  /** 下一次 `trust` / `untrust` 用户在密码框里点了取消（只一次）：以 `cancelled` 拒绝。 */
+  cancelNextTrust(): void;
+  /** 此刻的状态（与 `intercept.status` 的返回相同）。 */
+  status(): InterceptStatus;
+  /** 往最近一次 `intercept.watch` 的订阅上推一批日志。没订过时抛错。 */
+  emitLog(host: TestHost, event: InterceptLogEvent): void;
+}
+
+const interceptIDPattern = /^[A-Za-z0-9._:-]{1,64}$/;
+const interceptHostPattern = /^-?[A-Za-z0-9*?._\-[\]:]+$/;
+const interceptHeaderPattern = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/;
+const requestOnlyActions = new Set(["rewriteURL", "redirect", "reject", "mock"]);
+
+/** 照 schema 与宿主的上限（M-12）查一份配置；不合法抛 `invalid.argument`，`detail` 带 JSON Pointer。正则用 JS 的 `RegExp` 近似 ICU。 */
+function checkInterceptConfig(raw: unknown): InterceptConfig {
+  const fail = (pointer: string, message: string): never => {
+    throw { code: "invalid.argument", message: "拦截配置不合法", detail: `${pointer}: ${message}` } satisfies JarvisErrorShape;
+  };
+  const compiles = (pointer: string, pattern: unknown): void => {
+    if (typeof pattern !== "string" || pattern.length === 0 || pattern.length > 4096) fail(pointer, "正则要 1–4096 个字符");
+    try {
+      new RegExp(pattern as string);
+    } catch (error) {
+      fail(pointer, `正则编不出来：${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+  if (typeof raw !== "object" || raw === null) return fail("", "要一个对象");
+  const config = raw as Partial<InterceptConfig> & Record<string, unknown>;
+  for (const key of Object.keys(config)) {
+    if (!["upstream", "hosts", "verifyUpstream", "rules", "scripts"].includes(key)) fail(`/${key}`, "不认识的字段");
+  }
+  const upstream = config.upstream as { host?: unknown; port?: unknown } | undefined;
+  if (!upstream || !["127.0.0.1", "::1", "localhost"].includes(String(upstream.host))) fail("/upstream/host", "上游只许本机回环");
+  if (!Number.isInteger(upstream?.port) || (upstream?.port as number) < 1 || (upstream?.port as number) > 65535) fail("/upstream/port", "端口要 1–65535");
+  if (!Array.isArray(config.hosts) || config.hosts.length > 2000) fail("/hosts", "名单至多 2000 项");
+  config.hosts!.forEach((entry, index) => {
+    if (typeof entry !== "string" || entry.length > 261 || !interceptHostPattern.test(entry)) fail(`/hosts/${index}`, "不是 Host List 的写法");
+  });
+  if (config.verifyUpstream !== undefined && typeof config.verifyUpstream !== "boolean") fail("/verifyUpstream", "要布尔值");
+  if (!Array.isArray(config.scripts) || config.scripts.length > 32) fail("/scripts", "脚本至多 32 个");
+  const scriptIDs = new Set<string>();
+  config.scripts!.forEach((script, index) => {
+    if (!interceptIDPattern.test(String(script?.id))) fail(`/scripts/${index}/id`, "id 不合法");
+    if (scriptIDs.has(script.id)) fail(`/scripts/${index}/id`, "id 重复");
+    scriptIDs.add(script.id);
+    if (typeof script.name !== "string" || script.name.length === 0 || script.name.length > 128) fail(`/scripts/${index}/name`, "名字要 1–128 字");
+    if (typeof script.source !== "string" || script.source.length === 0 || script.source.length > 524288) fail(`/scripts/${index}/source`, "源码要 1 B–512 KiB");
+  });
+  if (!Array.isArray(config.rules) || config.rules.length > 2000) fail("/rules", "规则至多 2000 条");
+  const ruleIDs = new Set<string>();
+  config.rules!.forEach((rule, index) => {
+    const at = `/rules/${index}`;
+    if (!interceptIDPattern.test(String(rule?.id))) fail(`${at}/id`, "id 不合法");
+    if (ruleIDs.has(rule.id)) fail(`${at}/id`, "id 重复");
+    ruleIDs.add(rule.id);
+    if (rule.phase !== "request" && rule.phase !== "response") fail(`${at}/phase`, "阶段只有 request / response");
+    compiles(`${at}/url`, rule.url);
+    const action = rule.action as unknown as Record<string, unknown> | undefined;
+    if (!action || typeof action.type !== "string") return fail(`${at}/action`, "要一个动作");
+    if (rule.phase === "response" && requestOnlyActions.has(action.type)) fail(`${at}/action/type`, `${action.type} 只在请求阶段`);
+    switch (action.type) {
+      case "rewriteURL":
+        if (typeof action.replacement !== "string") fail(`${at}/action/replacement`, "要替换串");
+        break;
+      case "redirect":
+        if (![301, 302, 303, 307, 308].includes(action.status as number)) fail(`${at}/action/status`, "重定向只有 301 / 302 / 303 / 307 / 308");
+        if (typeof action.replacement !== "string") fail(`${at}/action/replacement`, "要替换串");
+        break;
+      case "reject":
+        if (!Number.isInteger(action.status) || (action.status as number) < 200 || (action.status as number) > 599) fail(`${at}/action/status`, "状态码 200–599");
+        if (!["empty", "gif", "jsonObject", "jsonArray"].includes(action.body as string)) fail(`${at}/action/body`, "正文只有 empty / gif / jsonObject / jsonArray");
+        break;
+      case "header": {
+        if (!interceptHeaderPattern.test(String(action.name))) fail(`${at}/action/name`, "头名不合法");
+        if (/^(content-length|transfer-encoding)$/i.test(String(action.name))) fail(`${at}/action/name`, "不许动 Content-Length / Transfer-Encoding");
+        const operation = action.operation;
+        if (!["add", "delete", "replace", "replaceRegex"].includes(operation as string)) fail(`${at}/action/operation`, "操作只有 add / delete / replace / replaceRegex");
+        if (operation !== "delete" && typeof action.value !== "string") fail(`${at}/action/value`, "要值");
+        if (operation === "replaceRegex") compiles(`${at}/action/pattern`, action.pattern);
+        break;
+      }
+      case "body": {
+        const replacements = action.replacements as { pattern?: unknown; replacement?: unknown }[] | undefined;
+        if (!Array.isArray(replacements) || replacements.length === 0 || replacements.length > 32) fail(`${at}/action/replacements`, "要 1–32 组");
+        replacements!.forEach((pair, pairIndex) => {
+          compiles(`${at}/action/replacements/${pairIndex}/pattern`, pair.pattern);
+          if (typeof pair.replacement !== "string") fail(`${at}/action/replacements/${pairIndex}/replacement`, "要替换串");
+        });
+        break;
+      }
+      case "mock": {
+        if (!Number.isInteger(action.status) || (action.status as number) < 200 || (action.status as number) > 999) fail(`${at}/action/status`, "状态码 200–999");
+        const body = action.body as { encoding?: unknown; data?: unknown } | undefined;
+        if (!body || !["text", "base64", "gif"].includes(body.encoding as string) || typeof body.data !== "string") fail(`${at}/action/body`, "正文要 {encoding, data}");
+        break;
+      }
+      case "script":
+        if (!scriptIDs.has(String(action.script))) fail(`${at}/action/script`, "引用了不在 scripts 里的脚本");
+        if (action.timeout !== undefined && (typeof action.timeout !== "number" || action.timeout <= 0 || action.timeout > 60)) fail(`${at}/action/timeout`, "超时要 (0, 60] 秒");
+        if (action.maxSize !== undefined && (!Number.isInteger(action.maxSize) || (action.maxSize as number) < -1 || (action.maxSize as number) > 10485760)) {
+          fail(`${at}/action/maxSize`, "上限要 -1 或 0–10 MiB");
+        }
+        break;
+      default:
+        fail(`${at}/action/type`, "不认识的动作");
+    }
+  });
+  return JSON.parse(JSON.stringify(config)) as InterceptConfig;
+}
+
+/**
+ * 装一个假拦截代理。规则照宿主（M-11 / M-12）：
+ *
+ * - `start` 查配置（不合法 → `invalid.argument` + JSON Pointer），收下它、`running = true`、CA 从 `missing` 变 `untrusted`；已在跑等同 `update`；
+ * - `update` 没在跑 → `host.failure`；`stop` 没在跑是空操作；
+ * - `trust` / `untrust` 改 `caState`；`cancelNextTrust()` 之后的那一次以 `cancelled` 拒绝；
+ * - `watch` 收下订阅（`emitLog` 往它上推），`unsubscribe` 是空操作。
+ *
+ * 它不演真的解密、改写与脚本——那是宿主的事；扩展的测试只该关心交了什么配置、怎么应对状态。
+ *
+ * @param options.caState 初始 CA 状态，省略为 `missing`。
+ * @param options.port `start` 交回的端口，省略为 51234。
+ * @returns 假拦截代理：把 `stubs` 摊进 `createTestHost({ async })`。
+ */
+export function fakeIntercept(options: { caState?: InterceptCAState; port?: number } = {}): FakeIntercept {
+  const calls: FakeInterceptCall[] = [];
+  let config: InterceptConfig | undefined;
+  let pendingStartFailure: JarvisErrorShape | undefined;
+  let pendingTrustCancel = false;
+
+  const status = (): InterceptStatus => ({
+    running: fake.running,
+    ...(fake.running ? { port: fake.port } : {}),
+    ca:
+      fake.caState === "missing"
+        ? { state: "missing" }
+        : { state: fake.caState, commonName: "Jarvis Local CA (test)", sha256: "0".repeat(64), notAfter: 1950000000000 },
+    counters: { connections: 0, decrypted: 0, plain: 0, passthrough: 0, exchanges: 0, rewritten: 0 },
+    rules: fake.rules.map((entry) => ({ ...entry })),
+    scripts: fake.scripts.map((entry) => ({ ...entry })),
+    rejectedHosts: [...fake.rejectedHosts],
+  });
+
+  const guarded = (method: FakeInterceptCall["method"], body: (params: unknown) => InterceptStatus): AsyncStub => (params) => {
+    const call: FakeInterceptCall = { method };
+    calls.push(call);
+    try {
+      return body(params);
+    } catch (error) {
+      if (isErrorShape(error)) call.error = error;
+      throw error;
+    }
+  };
+
+  const apply = (params: unknown, call: FakeInterceptCall | undefined): void => {
+    config = checkInterceptConfig(params);
+    if (call) call.config = config;
+  };
+
+  const fake: FakeIntercept = {
+    calls,
+    running: false,
+    port: options.port ?? 51234,
+    caState: options.caState ?? "missing",
+    get config() {
+      return config;
+    },
+    rules: [],
+    scripts: [],
+    rejectedHosts: [],
+    stubs: {
+      "intercept.start": guarded("start", (params) => {
+        if (pendingStartFailure) {
+          const error = pendingStartFailure;
+          pendingStartFailure = undefined;
+          throw error;
+        }
+        apply(params, calls[calls.length - 1]);
+        fake.running = true;
+        if (fake.caState === "missing") fake.caState = "untrusted";
+        return status();
+      }),
+      "intercept.update": guarded("update", (params) => {
+        if (!fake.running) throw { code: "host.failure", message: "拦截器没在跑" } satisfies JarvisErrorShape;
+        apply(params, calls[calls.length - 1]);
+        return status();
+      }),
+      "intercept.stop": guarded("stop", () => {
+        fake.running = false;
+        return status();
+      }),
+      "intercept.status": guarded("status", () => status()),
+      "intercept.trust": guarded("trust", () => {
+        if (pendingTrustCancel) {
+          pendingTrustCancel = false;
+          throw { code: "cancelled", message: "你在密码框里取消了" } satisfies JarvisErrorShape;
+        }
+        fake.caState = "trusted";
+        return status();
+      }),
+      "intercept.untrust": guarded("untrust", () => {
+        if (pendingTrustCancel) {
+          pendingTrustCancel = false;
+          throw { code: "cancelled", message: "你在密码框里取消了" } satisfies JarvisErrorShape;
+        }
+        if (fake.caState === "trusted") fake.caState = "untrusted";
+        return status();
+      }),
+      "intercept.watch": () => null,
+      "intercept.unsubscribe": () => null,
+    },
+    failNextStart(error) {
+      pendingStartFailure = error;
+    },
+    cancelNextTrust() {
+      pendingTrustCancel = true;
+    },
+    status,
+    emitLog(host, event) {
+      const token = host.subscriptionToken("intercept", "watch");
+      if (token === undefined) throw new Error("还没有 intercept.watch 的订阅。");
+      host.emit(token, event);
     },
   };
   return fake;

@@ -8,6 +8,7 @@
  * 拿不到什么、为什么、还剩哪几条路——不是一句红字。整页至多一颗实心主按钮：卡住时它就是那张说明卡上的出路。
  */
 import { layout, ui, type ActionSpec, type Tint, type UINode } from "@fusionseek/jarvis-extension-sdk";
+import { rewriteKindTitles, type RewriteKind } from "./rewrite.js";
 import { renderDashboard } from "./dashboard.js";
 import { formatBytes, formatDelay, formatRate } from "./clash.js";
 import type { Snapshot } from "./core.js";
@@ -259,6 +260,8 @@ export function notes(session: Session, snapshot: Snapshot): UINode[] {
       const wantedKernel = wantsTunnel(snapshot.preferences) ? "tunnel" : "daemon";
       const restart = restartReasons(snapshot.control, snapshot.preferences, wantedKernel);
       const reload = reloadReasons(snapshot.control, snapshot.preferences, nodesDigest(snapshot.nodes), snapshot.rulesDigest);
+      // 交给拦截器的路由变了（M-14）：后台会话 30 秒内会自己重新载入，这里先说一声、给一颗按钮。
+      if (snapshot.control && snapshot.interceptDigest !== snapshot.control.interceptDigest) reload.push("MITM 与改写改过");
       if (restart.length > 0) {
         out.push(
           ui.note({
@@ -544,7 +547,7 @@ export function surgeSection(session: Session, snapshot: Snapshot): UINode {
         ui.text({
           key: "surge-hint",
           style: "footnote",
-          text: "挑一份 Surge 的 .conf：[Rule] 里的域名、IP、GEOIP、进程、逻辑规则与外部规则集，[Proxy Group] 的策略组，[General] 里 TUN 相关的几项（tun-excluded-routes、bypass-tun、always-real-ip、dns-server、skip-proxy）与 [Host] 都会转成 sing-box。USER-AGENT、URL Rewrite、MITM、Script 转不了，导入后逐类列出来。节点仍然来自订阅。",
+          text: "挑一份 Surge 的 .conf：[Rule] 里的域名、IP、GEOIP、进程、逻辑规则与外部规则集，[Proxy Group] 的策略组，[General] 里 TUN 相关的几项（tun-excluded-routes、bypass-tun、always-real-ip、dns-server、skip-proxy）与 [Host] 都会转成 sing-box；[MITM]、[URL Rewrite]、[Header Rewrite]、[Body Rewrite]、[Map Local]、[Script] 转给 Jarvis 的拦截器（窗口「改写」页）。USER-AGENT 这类转不了的导入后逐类列出来。节点仍然来自订阅，配置里的 CA 证书与口令不读。",
         }),
       ],
     });
@@ -560,8 +563,18 @@ export function surgeSection(session: Session, snapshot: Snapshot): UINode {
       value: `不进 TUN 的路由 ${surge.general.tunExcludedRoutes.length + surge.general.bypassTun.length} 条 · 真实 IP 域名 ${surge.general.alwaysRealIP.length} 个 · DNS ${surge.general.dnsServers.join("、") || "默认"}`,
     }),
   ];
+  const rewrite = report.rewrite;
+  if (rewrite) {
+    const counts = Object.entries(rewrite.counts)
+      .filter(([, count]) => count > 0)
+      .map(([kind, count]) => `${rewriteKindTitles[kind as RewriteKind]} ${count}`)
+      .join(" · ");
+    children.push(ui.readout({ key: "surge-rewrite", label: "改写", value: `MITM ${rewrite.mitmHosts} 个域名${counts ? ` · ${counts}` : ""}${rewrite.scripts > 0 ? ` · ${rewrite.scripts} 个脚本文件` : ""}` }));
+  } else if (rewrite === undefined) {
+    children.push(ui.text({ key: "surge-rewrite-legacy", style: "footnote", text: "这份导入早于 MITM 与改写：重新导入一次就带上 [MITM]、[URL Rewrite]、[Script] 这几段。" }));
+  }
   if (!snapshot.preferences.useSurgeRules) {
-    children.push(ui.text({ key: "surge-off", style: "footnote", tint: "alert", text: "设置里「使用导入的 Surge 规则」关着：此刻用的是内置规则。" }));
+    children.push(ui.text({ key: "surge-off", style: "footnote", tint: "alert", text: "设置里「使用导入的 Surge 规则」关着：此刻用的是内置规则，导入的 MITM 与改写也不用。" }));
   }
   if (surge.ruleSets.length > 0) {
     const records = new Map(snapshot.ruleSetRecords.map((record) => [record.tag, record]));
@@ -574,7 +587,7 @@ export function surgeSection(session: Session, snapshot: Snapshot): UINode {
           const record = records.get(ref.tag);
           const name = ref.url.split("/").pop() || ref.host;
           const subtitle = !allowed.has(ref.url)
-            ? "没贴进「规则集地址」：这一组规则暂时跳过"
+            ? "没贴进「规则集与脚本地址」：这一组规则暂时跳过"
             : record?.error
               ? `没拉到：${record.error}`
               : record?.fetchedAt
@@ -586,7 +599,7 @@ export function surgeSection(session: Session, snapshot: Snapshot): UINode {
     );
     if (missing.length > 0) {
       children.push(
-        ui.text({ key: "rule-sets-help", style: "footnote", text: `${missing.length} 个外部规则集要联网拉，地址来自你挑的文件——Jarvis 只放行你亲手填进设置的地址。复制下面这些，贴进 设置 · 扩展 ·「代理」·「规则集地址」（一次贴多行会拆成多条）。` }),
+        ui.text({ key: "rule-sets-help", style: "footnote", text: `${missing.length} 个外部规则集要联网拉，地址来自你挑的文件——Jarvis 只放行你亲手填进设置的地址。复制下面这些，贴进 设置 · 扩展 ·「代理」·「规则集与脚本地址」（一次贴多行会拆成多条）。` }),
         ui.copy({ key: "rule-sets-copy", text: missing.join("\n"), label: "复制这些地址", variant: "chip" }),
       );
     }

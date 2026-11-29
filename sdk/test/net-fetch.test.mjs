@@ -62,8 +62,8 @@ beforeEach(() => {
   results = [];
 });
 
-test("SDK 是 2.18.0", () => {
-  assert.equal(sdkVersion, "2.18.0");
+test("SDK 是 2.19.0", () => {
+  assert.equal(sdkVersion, "2.19.0");
 });
 
 test("bodyFile / saveTo 原样上线缆（摊平成 { url, ...init }）", async () => {

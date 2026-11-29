@@ -760,6 +760,165 @@ export interface FilesPickRequest {
 /** `files.pick` 的返回：用户取消为 `null`；否则文件名（**不带路径**——扩展拿不到路径）与 UTF-8 正文（≤ 4 MiB）。 */
 export type FilesPickResult = { name: string; text: string } | null;
 
+// MARK: - 拦截代理（SDK 2.19）
+// `$defs.interceptConfig` / `interceptRule` / `interceptRuleAction` / `interceptScript` / `interceptStatus` / `interceptLogEvent`
+// （jarvis-mac `specs/20261129-232136-proxy-mitm-rewrite-scripts` M-4、M-11）。语义以 schema 为准，这里是它的投影。
+
+/** 规则 / 脚本的 id（`^[A-Za-z0-9._:-]{1,64}$`）：调用方自己定，宿主只用它回报命中与失败。 */
+export type InterceptRuleID = string;
+
+/** reject 的正文：空、1×1 透明 GIF、`{}`、`[]`。 */
+export type InterceptRejectBody = "empty" | "gif" | "jsonObject" | "jsonArray";
+
+/** mock 的正文：`text` 原样、`base64` 解码后发、`gif` 忽略 `data` 发 1×1 透明 GIF。`data` ≤ 1 MiB。 */
+export interface InterceptMockBody {
+  encoding: "text" | "base64" | "gif";
+  data: string;
+}
+
+/** 一个头（mock 用）。名字是 HTTP token（≤ 128），值 ≤ 8192。 */
+export interface InterceptHeader {
+  name: string;
+  value: string;
+}
+
+/**
+ * 一条规则命中后做什么。
+ *
+ * - `rewriteURL`：在完整 URL 上做正则替换（**只换匹配到的那一段**，`$1`… 引用分组），改目标与 Host；新 URL 只能 http / https / ws。
+ * - `redirect`：同样替换后回 3xx（301 / 302 / 303 / 307 / 308），`Location` = 新 URL。
+ * - `reject`：不连上游，直接回 `status`（200–599）与 `body`。
+ * - `header`：`add` 追加、`delete` 删掉全部同名、`replace` 存在才替换值、`replaceRegex` 存在才在值上做 `pattern → value` 的正则替换。
+ *   不许动 `Content-Length` / `Transfer-Encoding`。
+ * - `body`：若干组正则替换（≤ 32），依次作用在解开 `Content-Encoding` 之后的 UTF-8 正文上（`^` / `$` 按行）。
+ * - `mock`：直接回应（Map Local），`status` 200–999。
+ * - `script`：交给 `scripts` 里那段脚本；`requiresBody` 先缓冲正文，`maxSize` 字节（-1 = 宿主上限 10 MiB），`timeout` 秒（> 0、≤ 60，省略 = 5）。
+ */
+export type InterceptRuleAction =
+  | { type: "rewriteURL"; replacement: string }
+  | { type: "redirect"; status: 301 | 302 | 303 | 307 | 308; replacement: string }
+  | { type: "reject"; status: number; body: InterceptRejectBody }
+  | { type: "header"; operation: "add" | "replace"; name: string; value: string }
+  | { type: "header"; operation: "delete"; name: string }
+  | { type: "header"; operation: "replaceRegex"; name: string; pattern: string; value: string }
+  | { type: "body"; replacements: { pattern: string; replacement: string }[] }
+  | { type: "mock"; status: number; headers?: InterceptHeader[]; body: InterceptMockBody }
+  | {
+      type: "script";
+      script: InterceptRuleID;
+      requiresBody?: boolean;
+      binaryBody?: boolean;
+      maxSize?: number;
+      timeout?: number;
+      argument?: string;
+    };
+
+/** 规则的阶段。`rewriteURL` / `redirect` / `reject` / `mock` 只许 `request`。 */
+export type InterceptPhase = "request" | "response";
+
+/**
+ * 规则表的一条。`url` 是 ICU 正则（≤ 4096），比对完整 URL（`scheme://host[:非默认端口]/path?query`）；`methods` 省略 = 任何方法（大写，≤ 16）；
+ * `enabled` 省略 = 开着。执行顺序：请求阶段 header（全部命中依次）→ rewriteURL / redirect / reject（第一条命中）→ mock（第一条）→ body（全部）→ script（第一条）；
+ * 响应阶段 header → body → script（第一条）。
+ */
+export interface InterceptRule {
+  id: InterceptRuleID;
+  phase: InterceptPhase;
+  url: string;
+  methods?: string[];
+  enabled?: boolean;
+  action: InterceptRuleAction;
+}
+
+/**
+ * 一段脚本（`source` ≤ 512 KiB）。宿主每次执行开一个新的 JavaScriptCore 上下文、以经典脚本（非严格模式）求值；
+ * 全局只有 `$request`、`$response`（只在响应阶段）、`$done`、`$httpClient`、`$persistentStore`、`$notification`、`$argument`、`$script`、`$environment`、`console`、`setTimeout` / `clearTimeout`。
+ */
+export interface InterceptScript {
+  id: InterceptRuleID;
+  /** ≤ 128 字。 */
+  name: string;
+  source: string;
+}
+
+/**
+ * `intercept.start` / `intercept.update` 的入参（整份替换：正在进行的交换用开始时的快照）。
+ *
+ * - `upstream`：拦截器出去走的 HTTP 代理，只许本机回环（`127.0.0.1` / `::1` / `localhost`）。
+ * - `hosts`：解密名单（≤ 2000），Surge Host List 写法——`*` / `?` 通配、`-` 前缀排除、按顺序第一条命中为准、不带端口 = 443、`:端口`、`:0` = 所有端口；
+ *   名单外的 CONNECT 原样透传（有规则时先看是不是明文 HTTP）。
+ * - `verifyUpstream` 省略 = `true`（校验上游证书）。
+ * - `rules` ≤ 2000，`scripts` ≤ 32。
+ */
+export interface InterceptConfig {
+  upstream: { host: "127.0.0.1" | "::1" | "localhost"; port: number };
+  hosts: string[];
+  verifyUpstream?: boolean;
+  rules: InterceptRule[];
+  scripts: InterceptScript[];
+}
+
+/** 本机 CA 的状态：`missing` 还没生成（第一次 start 或 trust 时生成）、`untrusted` 这台 Mac 不信任、`trusted` 已信任。 */
+export type InterceptCAState = "missing" | "untrusted" | "trusted";
+
+/** 一条规则自本次 start 起的命中。只列有过命中的。 */
+export interface InterceptRuleStats {
+  id: InterceptRuleID;
+  hits: number;
+  failures: number;
+  lastHitAt?: number;
+  lastError?: string;
+}
+
+/** 一段脚本自本次 start 起的运行。`stuck` = 跑飞了，之后命中直接放行，直到拦截器重启。 */
+export interface InterceptScriptStats {
+  id: InterceptRuleID;
+  runs: number;
+  failures: number;
+  timeouts: number;
+  stuck: boolean;
+  lastRunAt?: number;
+  lastError?: string;
+}
+
+/** `intercept.start` / `update` / `stop` / `status` / `trust` / `untrust` 的返回。`running` 时必有 `port`；`error` 有值 = 没在跑的原因。 */
+export interface InterceptStatus {
+  running: boolean;
+  port?: number;
+  ca: { state: InterceptCAState; commonName?: string; sha256?: string; notAfter?: number };
+  counters: {
+    connections: number;
+    decrypted: number;
+    plain: number;
+    passthrough: number;
+    exchanges: number;
+    rewritten: number;
+    upstreamFailures?: number;
+  };
+  rules: InterceptRuleStats[];
+  scripts: InterceptScriptStats[];
+  /** 客户端拒绝了本机证书、本次会话已改为透传的主机（≤ 200）。 */
+  rejectedHosts: string[];
+  error?: string;
+}
+
+/** 一条拦截日志。`source`：`script` 脚本的 console.log 与失败、`rule` 规则执行失败、`tls` 客户端拒绝证书 / 上游握手失败、`engine` 其它。 */
+export interface InterceptLogEntry {
+  at: number;
+  level: "info" | "warn" | "error";
+  source: "script" | "rule" | "tls" | "engine";
+  ruleID?: InterceptRuleID;
+  scriptID?: InterceptRuleID;
+  host?: string;
+  message: string;
+}
+
+/** `intercept.watch` 推来的一批日志（每 250 ms 至多一批、至多 50 条；`dropped` = 丢掉的最旧条数）。 */
+export interface InterceptLogEvent {
+  entries: InterceptLogEntry[];
+  dropped?: number;
+}
+
 /** 宿主 → SDK 的事件。 */
 export type HostEvent =
   | { type: "activate"; context: ActivationContext }

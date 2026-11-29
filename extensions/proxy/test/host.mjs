@@ -10,13 +10,13 @@
  */
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createTestHost, fakeDaemons } from "../../../sdk/dist/testing.js";
+import { createTestHost, fakeDaemons, fakeIntercept } from "../../../sdk/dist/testing.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const bundlePath = join(here, "..", "dist", "extension.js");
 
 /** manifest 里的全部能力。 */
-export const ALL = ["process.daemon", "system.proxy", "network.tunnel", "network.https", "terminal.run", "notifications.post", "clipboard.write", "browser.activeTab", "files.pick"];
+export const ALL = ["process.daemon", "system.proxy", "network.tunnel", "network.https", "terminal.run", "notifications.post", "clipboard.write", "browser.activeTab", "files.pick", "network.intercept"];
 
 /** 让微任务与 setImmediate 排空几轮。 */
 export async function flush(rounds = 6) {
@@ -166,11 +166,14 @@ export async function createProxyHost() {
   const storage = memoryStorage();
   const daemons = fakeDaemons({ daemons: [{ id: "sing-box", config: true, reload: true }] });
   const clash = fakeClash(daemons);
+  // 拦截代理（jarvis-mac specs/20261129-232136-proxy-mitm-rewrite-scripts M-11）：SDK 的替身按宿主的上限查配置。
+  const intercept = fakeIntercept();
   const scene = {
     timers,
     storage,
     daemons,
     clash,
+    intercept,
     granted: [...ALL],
     preferences: {},
     subscriptions: [],
@@ -213,6 +216,7 @@ export async function createProxyHost() {
   const host = createTestHost({
     async: {
       ...daemons.stubs,
+      ...intercept.stubs,
       // fakeDaemons 把填的路径原样当作找到；宿主遇到不存在的路径答空串。`scene.badPath` 演这一种。
       "daemon.status": async (params, testHost) => {
         const status = await daemons.stubs["daemon.status"](params, testHost);

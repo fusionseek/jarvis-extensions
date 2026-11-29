@@ -4,13 +4,25 @@
  * 页面开着时每秒读一次连接快照（速率与「连接」那一页），每 10 秒重读一次全部状态——菜单栏或指令在另一个会话里开关了代理，
  * 这里要跟上。页面一关，两条都停（`generation` 一变，循环在下一拍退出）。
  */
-import { jarvis, networkStatus, sleep, type ActivationContext, type DaemonEvent, type NetworkStatus, type PageDefinition, type Surface, type Unsubscribe } from "@fusionseek/jarvis-extension-sdk";
+import {
+  jarvis,
+  networkStatus,
+  sleep,
+  type ActivationContext,
+  type DaemonEvent,
+  type InterceptLogEntry,
+  type NetworkStatus,
+  type PageDefinition,
+  type Surface,
+  type Unsubscribe,
+} from "@fusionseek/jarvis-extension-sdk";
 import { pushMenu, seenConnections } from "./background.js";
 import { trafficRate, type ConnectionsSnapshot, type TrafficRate, type TrafficSample } from "./clash.js";
 import type { RuleHits } from "./rule-table.js";
 import type { RoutePlan } from "./singbox-config.js";
 import { processRates, restoreDay, type DayStats, type ProcessRate, type UsageCategory } from "./stats.js";
-import { allCapabilities, errorMessage, ProxyCore, tunnelCapability, type ActionResult, type Snapshot } from "./core.js";
+import { allCapabilities, errorMessage, interceptCapability, ProxyCore, tunnelCapability, type ActionResult, type Snapshot } from "./core.js";
+import type { RewriteKind } from "./rewrite.js";
 import { renderPage } from "./page.js";
 import type { PolicyRef } from "./rules.js";
 import type { ProxyMode } from "./singbox-config.js";
@@ -20,10 +32,14 @@ import { TrafficMeter, type TrafficReading } from "./traffic.js";
 import { SELECTOR_TAG } from "./nodes.js";
 
 /**
- * 窗口左边栏的四页（jarvis-mac `specs/20261028-191224-git-push-error-proxy-dashboard-issue-links` P-3）：活动、进程、策略、规则。
+ * 窗口左边栏的几页（jarvis-mac `specs/20261028-191224-git-push-error-proxy-dashboard-issue-links` P-3）：活动、进程、策略、规则，
+ * 加上「改写」（`specs/20261129-232136-proxy-mitm-rewrite-scripts` M-16）：MITM、证书、改写规则、脚本。
  * 原来 segmented 里的五页并进来：节点与订阅进「策略」，连接与日志进「进程」，规则照旧。
  */
-export type WindowView = "activity" | "processes" | "policies" | "rules";
+export type WindowView = "activity" | "processes" | "policies" | "rules" | "rewrite";
+
+/** 拦截日志至多留几条（最新的在后）。 */
+export const maximumInterceptLog = 200;
 
 /** 工具箱里「去窗口里看」的那几处说的旧页名，落到新的哪一页。 */
 export const legacyViews: Readonly<Record<string, WindowView>> = {
@@ -129,6 +145,17 @@ export class Session {
   history: { upload: number[]; download: number[] } = { upload: [], download: [] };
   /** 「规则」页里读到的当前页面；没读过为 `null`。 */
   currentPage: PageView | null = null;
+  /** 「改写」页：规则表里选中的那一条；没选为 `null`。 */
+  rewriteSelection: string | null = null;
+  /** 「改写」页「添加一条」选的是哪一段（`host` = MITM 域名）。 */
+  rewriteKind: RewriteKind | "host" = "url";
+  /** 「添加一条」框里的字。 */
+  rewriteInput = "";
+  /** 拦截日志（最新的在后，窗口开着时订阅）。 */
+  interceptLog: InterceptLogEntry[] = [];
+  /** 拦截日志丢了多少条（宿主节流丢的最旧的，加上这里超过上限丢的）。 */
+  interceptLogDropped = 0;
+  private unwatchIntercept: Unsubscribe | null = null;
   private sample: TrafficSample | null = null;
   /** 上一次看到的订阅地址（换行拼起来）；还没看过为 `null`。 */
   private knownSubscriptions: string | null = null;
@@ -157,8 +184,21 @@ export class Session {
     if (this.surface === "window") {
       await this.loadLogs();
       await this.loadDashboard(true);
+      this.watchIntercept();
     }
     void this.loop(generation);
+  }
+
+  /** 订阅拦截日志（窗口开着、授权了拦截代理时）：页面关了就退订。 */
+  private watchIntercept(): void {
+    if (this.unwatchIntercept || !this.snapshot?.granted.includes(interceptCapability)) return;
+    this.unwatchIntercept = jarvis.intercept.watch((event) => {
+      this.interceptLogDropped += event.dropped ?? 0;
+      const merged = [...this.interceptLog, ...event.entries];
+      if (merged.length > maximumInterceptLog) this.interceptLogDropped += merged.length - maximumInterceptLog;
+      this.interceptLog = merged.slice(-maximumInterceptLog);
+      if (this.surface === "window" && this.view === "rewrite") jarvis.ui.update();
+    });
   }
 
   private deactivate(): void {
@@ -169,6 +209,8 @@ export class Session {
     this.unobserveTunnel = null;
     this.unwatch?.();
     this.unwatch = null;
+    this.unwatchIntercept?.();
+    this.unwatchIntercept = null;
     this.sample = null;
     this.rate = null;
     this.reading = null;
@@ -177,13 +219,18 @@ export class Session {
   }
 
   /**
-   * 偏好变了：重读、重画；「规则集地址」变了就去拉一遍。
+   * 偏好变了：重读、重画；「规则集与脚本地址」变了就去拉一遍。
    * 「增强模式」被设置页改了时换内核的是后台会话（它常驻、只有它一处换，见 `Background.onPreferencesChanged`），这里只跟着重画。
    * @param changes 变了的几项。
    */
   private async onPreferencesChanged(changes: Record<string, unknown>): Promise<void> {
     if ("ruleSets" in changes && this.snapshot?.granted.includes("network.https")) {
       const result = await this.core.updateRuleSets();
+      if (result.message) this.setMessage(result);
+    }
+    // 「规则集与脚本地址」变了：脚本也当场下载新贴进来的（M-8）。后台会话每 30 秒也会补下没下载过的，这里只是让用户贴完就看得见结果。
+    if ("ruleSets" in changes && this.snapshot?.granted.includes("network.https")) {
+      const result = await this.core.updateScripts();
       if (result.message) this.setMessage(result);
     }
     await this.refresh();
@@ -458,6 +505,114 @@ export class Session {
     jarvis.ui.update();
     if (view === "processes") await this.loadLogs();
     if (view === "rules" || view === "activity") await this.loadDashboard(false);
+    if (view === "rewrite") this.watchIntercept();
+  }
+
+  // MARK: 改写页（M-16）
+
+  /**
+   * 拨 MITM 与改写的开关（存储里的那一项，不是偏好）。还没授权时先要授权。
+   * @param on 开不开。
+   */
+  setMitm(on: boolean): Promise<void> {
+    return this.run(async () => {
+      if (on && !this.snapshot?.granted.includes(interceptCapability)) {
+        const result = await jarvis.permissions.request([interceptCapability]);
+        if (!result.granted.includes(interceptCapability)) return { ok: false, message: "没有授权：MITM 与改写要你在授权屏上点头" };
+        this.watchIntercept();
+      }
+      return this.core.setMitm(on);
+    });
+  }
+
+  /** 让这台 Mac 信任本机证书（系统弹一次密码框）。 */
+  trustCertificate(): Promise<void> {
+    return this.run(() => this.core.trustCertificate());
+  }
+
+  /** 撤销信任。 */
+  untrustCertificate(): Promise<void> {
+    return this.run(() => this.core.untrustCertificate());
+  }
+
+  /**
+   * 规则表里选一条（再点一次取消选中）。
+   * @param id 条目 id。
+   */
+  selectRewrite(id: string): void {
+    this.rewriteSelection = this.rewriteSelection === id ? null : id;
+    jarvis.ui.update();
+  }
+
+  /**
+   * 「添加一条」换一段。
+   * @param kind 哪一段。
+   */
+  setRewriteKind(kind: RewriteKind | "host"): void {
+    this.rewriteKind = kind;
+    jarvis.ui.update();
+  }
+
+  /**
+   * 「添加一条」框里的字。
+   * @param value 字。
+   */
+  setRewriteInput(value: string): void {
+    this.rewriteInput = value;
+  }
+
+  /** 按此刻选的那一段加一条；加上了清空输入框。 */
+  addRewrite(): Promise<void> {
+    return this.run(async () => {
+      const line = this.rewriteInput;
+      const result = this.rewriteKind === "host" ? await this.core.addMitmHost(line) : await this.core.addRewrite(this.rewriteKind, line);
+      if (result.ok) this.rewriteInput = "";
+      return result;
+    });
+  }
+
+  /**
+   * 停用 / 启用一条。
+   * @param id 条目 id。
+   * @param enabled 开不开。
+   */
+  setRewriteEnabled(id: string, enabled: boolean): Promise<void> {
+    return this.run(() => this.core.setRewriteEnabled(id, enabled));
+  }
+
+  /**
+   * 删掉一条手动加的。
+   * @param id 条目 id。
+   */
+  removeRewrite(id: string): Promise<void> {
+    return this.run(async () => {
+      const result = await this.core.removeRewrite(id);
+      if (result.ok && this.rewriteSelection === id) this.rewriteSelection = null;
+      return result;
+    });
+  }
+
+  /**
+   * 从 MITM 名单里删一个域名。
+   * @param host 域名。
+   */
+  removeMitmHost(host: string): Promise<void> {
+    return this.run(() => this.core.removeMitmHost(host));
+  }
+
+  /** 重新下载全部脚本。 */
+  updateScripts(): Promise<void> {
+    return this.run(async () => {
+      const result = await this.core.updateScripts({ force: true });
+      return result.message ? result : { ok: true, message: "没有要下载的脚本" };
+    });
+  }
+
+  /** 清空拦截日志（只清这一页留着的，宿主那边不存）。 */
+  clearInterceptLog(): void {
+    this.interceptLog = [];
+    this.interceptLogDropped = 0;
+    jarvis.ui.update();
   }
 
   /** 展开 / 收起工具箱「订阅」那一段的地址列表。 */
@@ -632,8 +787,9 @@ export class Session {
    * @param id 命令 id。
    */
   async command(id: string): Promise<void> {
-    this.view = "rules";
+    this.view = id === "rewrite" ? "rewrite" : "rules";
     void this.loadDashboard(false);
+    if (this.view === "rewrite") this.watchIntercept();
     jarvis.ui.update();
     if (id === "import-surge") await this.importSurge();
   }

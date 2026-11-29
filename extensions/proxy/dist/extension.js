@@ -1,4 +1,4 @@
-// jarvis-extension bundle · proxy@1.0.6 · sdk 2.18.0 · 由 scripts/build-extension.mjs 生成，请勿手改
+// jarvis-extension bundle · proxy@1.1.0 · sdk 2.19.0 · 由 scripts/build-extension.mjs 生成，请勿手改
 "use strict";
 (() => {
   // sdk/src/capabilities.ts
@@ -132,7 +132,7 @@
   };
 
   // sdk/src/index.ts
-  var sdkVersion = "2.18.0";
+  var sdkVersion = "2.19.0";
   var Cancellation = class {
     constructor() {
       this.listeners = [];
@@ -601,6 +601,7 @@
     systemProxy: namespaced("systemProxy"),
     tunnel: namespaced("tunnel"),
     browser: namespaced("browser"),
+    intercept: namespaced("intercept"),
     inputSources: namespaced("inputSources"),
     frontmostApp: namespaced("frontmostApp"),
     hud: namespaced("hud"),
@@ -853,6 +854,16 @@
       // SDK 2.13（jarvis-mac `specs/20261030-234919-input-source-site-rules` S-1）：退订走 `browser.unsubscribe`。
       watchActiveTab: (listener) => runtime.subscribe("browser", "watchActiveTab", listener)
     },
+    // 拦截代理（SDK 2.19，jarvis-mac `specs/20261129-232136-proxy-mitm-rewrite-scripts` M-11）：退订走 `intercept.unsubscribe`。
+    intercept: {
+      start: (config) => call.intercept("start", config),
+      update: (config) => call.intercept("update", config),
+      stop: () => call.intercept("stop"),
+      status: () => call.intercept("status"),
+      trust: () => call.intercept("trust"),
+      untrust: () => call.intercept("untrust"),
+      watch: (listener) => runtime.subscribe("intercept", "watch", listener)
+    },
     git: {
       repositories: () => call.git("repositories"),
       hosting: {
@@ -1028,7 +1039,8 @@
   var SELECTOR_TAG = "\u8282\u70B9\u9009\u62E9";
   var URLTEST_TAG = "\u81EA\u52A8\u9009\u62E9";
   var DIRECT_TAG = "direct";
-  var reservedTags = [SELECTOR_TAG, URLTEST_TAG, DIRECT_TAG];
+  var INTERCEPT_TAG = "intercept";
+  var reservedTags = [SELECTOR_TAG, URLTEST_TAG, DIRECT_TAG, INTERCEPT_TAG];
   function claimUniqueName(base, used) {
     let name = base;
     for (let index = 2; used.has(name); index += 1) name = `${base} ${index}`;
@@ -1241,7 +1253,20 @@
      */
     statsToday: "stats.today",
     /** `RuleHits`：本次开启以来每个 `rule` 字段的连接数（窗口「规则」页的使用计数），与 `stats.today` 一起写。 */
-    ruleHits: "ruleHits"
+    ruleHits: "ruleHits",
+    /**
+     * `ManualRewrite`：手动加的 MITM 域名与改写（jarvis-mac `specs/20261129-232136-proxy-mitm-rewrite-scripts` M-16），
+     * 条目另外切块（`rewrite.manual:<序号>`）。
+     */
+    rewriteManual: "rewrite.manual",
+    /** `RewriteState`：用户停用 / 删掉了哪些、宿主拒收过哪些。 */
+    rewriteState: "rewrite.state",
+    /** `Record<脚本 id, ScriptRecord>`：脚本下载到没有，源码另外切块（`script:<id>:<序号>`）。 */
+    scripts: "scripts",
+    /** `InterceptFailure`：拦截器最近一次起不来的原因；起来了就清掉。 */
+    interceptFailure: "intercept.failure",
+    /** `boolean`：MITM 与改写开没开（M-14）。不是偏好（偏好已经用满 16 项），开关在窗口「改写」页。 */
+    mitmEnabled: "mitm.enabled"
   };
   var tunSwitchEchoMs = 3e4;
   function isTunSwitchEcho(marker, on, now) {
@@ -1254,6 +1279,35 @@
   }
   function ruleSetChunkKey(tag, index) {
     return `ruleset:${tag}:${index}`;
+  }
+  function surgeRewriteChunkKey(index) {
+    return `surge:rewrite:${index}`;
+  }
+  function manualRewriteChunkKey(index) {
+    return `rewrite.manual:${index}`;
+  }
+  function scriptChunkKey(id, index) {
+    return `script:${id}:${index}`;
+  }
+  var maximumManualRewrites = 300;
+  var maximumManualHosts = 500;
+  function chunkText(text, maxBytes = maximumChunkBytes) {
+    const chunks = [];
+    let current = "";
+    let size = 2;
+    for (const character of text) {
+      const code = character.codePointAt(0) ?? 0;
+      const cost = character === '"' || character === "\\" || code < 32 ? 6 : code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4;
+      if (size + cost > maxBytes && current.length > 0) {
+        chunks.push(current);
+        current = "";
+        size = 2;
+      }
+      current += character;
+      size += cost;
+    }
+    if (current.length > 0 || chunks.length === 0) chunks.push(current);
+    return chunks;
   }
   function chunkItems(items, maxBytes = maximumChunkBytes) {
     const chunks = [];
@@ -1447,6 +1501,1368 @@
     return parts.join(" \xB7 ");
   }
 
+  // extensions/proxy/src/subscription.ts
+  var skippedLineLimit = 200;
+  function parseSubscription(text) {
+    const body = text.trim();
+    if (body.length === 0) return { format: "links", nodes: [], skipped: [] };
+    if (body.startsWith("{")) return parseSingBoxDocument(body);
+    if (/^<(?:!doctype|html|\?xml)/i.test(body)) {
+      return { format: "links", nodes: [], skipped: [whole(body, "\u6536\u5230\u7684\u662F\u7F51\u9875\u800C\u4E0D\u662F\u8BA2\u9605\u5185\u5BB9\uFF1A\u8BA2\u9605\u5730\u5740\u53EF\u80FD\u586B\u9519\u4E86\uFF0C\u6216\u8005\u8BA2\u9605\u5DF2\u7ECF\u8FC7\u671F")] };
+    }
+    if (/^proxies\s*:/m.test(body)) {
+      return { format: "links", nodes: [], skipped: [whole(body, "\u8FD9\u662F Clash YAML \u683C\u5F0F\u7684\u8BA2\u9605\uFF0C\u672C\u671F\u53EA\u8BA4\u5206\u4EAB\u94FE\u63A5\u4E0E sing-box JSON")] };
+    }
+    if (body.includes("://")) return { format: "links", ...parseLinkLines(body) };
+    const decoded = decodeBase64Text(body);
+    if (decoded !== null) {
+      if (decoded.includes("://")) return { format: "base64", ...parseLinkLines(decoded) };
+      return { format: "base64", nodes: [], skipped: [whole(decoded, "base64 \u89E3\u5F00\u4E4B\u540E\u4E0D\u662F\u5206\u4EAB\u94FE\u63A5")] };
+    }
+    return { format: "links", ...parseLinkLines(body) };
+  }
+  function parseLinkLines(text) {
+    const nodes = [];
+    const skipped = [];
+    const used = new Set(reservedTags);
+    for (const raw of text.split(/\r\n|\r|\n/)) {
+      const line = raw.trim();
+      if (line.length === 0) continue;
+      const result = parseShareLink(line);
+      if (result.ok) nodes.push(withUniqueName(result.node, used));
+      else skipped.push({ line: clampLine(line), reason: result.reason });
+    }
+    return { nodes, skipped };
+  }
+  function withUniqueName(node, used) {
+    const name = claimUniqueName(node.name, used);
+    return name === node.name ? node : { ...node, name };
+  }
+  function whole(text, reason) {
+    const first = text.split(/\r\n|\r|\n/).find((line) => line.trim().length > 0) ?? "";
+    return { line: clampLine(first.trim()), reason };
+  }
+  function clampLine(line) {
+    if (line.length <= skippedLineLimit) return line;
+    let cut = line.slice(0, skippedLineLimit - 1);
+    if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+    return `${cut}\u2026`;
+  }
+  var nonNodeOutboundTypes = /* @__PURE__ */ new Set(["selector", "urltest", "direct", "block", "dns"]);
+  function parseSingBoxDocument(body) {
+    let document;
+    try {
+      document = JSON.parse(body);
+    } catch (error) {
+      return { format: "sing-box", nodes: [], skipped: [whole(body, `JSON \u89E3\u6790\u5931\u8D25\uFF1A${errorMessage(error)}`)] };
+    }
+    const outbounds = isRecord2(document) ? document.outbounds : void 0;
+    if (!Array.isArray(outbounds)) {
+      return { format: "sing-box", nodes: [], skipped: [whole(body, "JSON \u91CC\u6CA1\u6709 outbounds \u6570\u7EC4\uFF0C\u4E0D\u662F sing-box \u914D\u7F6E")] };
+    }
+    const nodes = [];
+    const skipped = [];
+    const used = new Set(reservedTags);
+    outbounds.forEach((item, index) => {
+      const result = singBoxOutboundNode(item);
+      if (result === null) return;
+      if (result.ok) nodes.push(withUniqueName(result.node, used));
+      else skipped.push({ line: clampLine(`outbounds[${index}] ${safeStringify(item)}`), reason: result.reason });
+    });
+    const endpoints = isRecord2(document) ? document.endpoints : void 0;
+    if (Array.isArray(endpoints)) {
+      endpoints.forEach((item, index) => {
+        const type = isRecord2(item) && typeof item.type === "string" ? item.type : "\u672A\u77E5";
+        skipped.push({ line: clampLine(`endpoints[${index}] ${safeStringify(item)}`), reason: `\u672C\u671F\u4E0D\u652F\u6301 ${type} \u7AEF\u70B9\uFF08endpoint\uFF09` });
+      });
+    }
+    return { format: "sing-box", nodes, skipped };
+  }
+  function singBoxOutboundNode(item) {
+    if (!isRecord2(item)) return fail("\u4E0D\u662F\u4E00\u4E2A\u51FA\u7AD9\u5BF9\u8C61");
+    const type = typeof item.type === "string" ? item.type : "";
+    if (nonNodeOutboundTypes.has(type)) return null;
+    if (!isProxyProtocol(type)) return fail(type ? `\u672C\u671F\u4E0D\u652F\u6301 ${type} \u51FA\u7AD9` : "\u51FA\u7AD9\u6CA1\u6709 type");
+    if (typeof item.detour === "string" && item.detour.length > 0) return fail("\u7ECF\u7531\u53E6\u4E00\u4E2A\u51FA\u7AD9\uFF08detour\uFF09\u7684\u94FE\u5F0F\u8282\u70B9\u672C\u671F\u4E0D\u652F\u6301");
+    const server = typeof item.server === "string" ? stripBrackets(item.server.trim()) : "";
+    if (server.length === 0) return fail("\u51FA\u7AD9\u6CA1\u6709 server");
+    let port = typeof item.server_port === "number" && isValidPort(item.server_port) ? item.server_port : 0;
+    if (port === 0 && type === "hysteria2" && Array.isArray(item.server_ports)) {
+      const first = item.server_ports[0];
+      port = typeof first === "string" ? parsePortNumber(first.split(/[:-]/)[0]) ?? 0 : 0;
+    }
+    if (port === 0) return fail("\u51FA\u7AD9\u6CA1\u6709\u5408\u6CD5\u7684 server_port");
+    if (type === "anytls" && !(isRecord2(item.tls) && item.tls.enabled === true)) return fail("AnyTLS \u5FC5\u987B\u5F00 TLS");
+    const outbound = JSON.parse(JSON.stringify(item));
+    const tag = typeof outbound.tag === "string" ? outbound.tag.trim() : "";
+    delete outbound.tag;
+    delete outbound.domain_resolver;
+    delete outbound.domain_strategy;
+    outbound.server = server;
+    return ok({ name: tag || endpointLabel(server, port), protocol: type, server, port, outbound });
+  }
+  function parseShareLink(line) {
+    const match = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(line);
+    if (!match) return fail("\u4E0D\u662F\u5206\u4EAB\u94FE\u63A5");
+    const scheme = match[1].toLowerCase();
+    try {
+      switch (scheme) {
+        case "ss":
+          return parseShadowsocks(line);
+        case "vmess":
+          return parseVMess(line);
+        case "vless":
+          return parseVLESS(line);
+        case "trojan":
+          return parseTrojan(line);
+        case "hysteria2":
+        case "hy2":
+          return parseHysteria2(line);
+        case "tuic":
+          return parseTUIC(line);
+        case "anytls":
+          return parseAnyTLS(line);
+        case "ssr":
+          return fail("sing-box \u4E0D\u652F\u6301 ShadowsocksR");
+        case "hysteria":
+          return fail("\u672C\u671F\u4E0D\u652F\u6301 Hysteria\uFF08\u7B2C\u4E00\u7248\uFF09\u94FE\u63A5\uFF0C\u53EA\u8BA4 hysteria2");
+        default:
+          return fail(`\u672C\u671F\u4E0D\u652F\u6301 ${scheme}:// \u94FE\u63A5`);
+      }
+    } catch (error) {
+      return fail(`\u89E3\u6790\u51FA\u9519\uFF1A${errorMessage(error)}`);
+    }
+  }
+  function splitLink(line) {
+    let rest = line.slice(line.indexOf("://") + 3);
+    let fragment = "";
+    const hash = rest.indexOf("#");
+    if (hash >= 0) {
+      fragment = rest.slice(hash + 1);
+      rest = rest.slice(0, hash);
+    }
+    let query = "";
+    const question = rest.indexOf("?");
+    if (question >= 0) {
+      query = rest.slice(question + 1);
+      rest = rest.slice(0, question);
+    }
+    let userinfo = null;
+    const at = rest.lastIndexOf("@");
+    if (at >= 0) {
+      userinfo = rest.slice(0, at);
+      rest = rest.slice(at + 1);
+    }
+    const slash = rest.indexOf("/");
+    const hostPort = slash >= 0 ? rest.slice(0, slash) : rest;
+    const { host, port } = splitHostPort(hostPort);
+    return { userinfo, host, port, params: parseQuery(query), name: percentDecode(fragment).trim() };
+  }
+  function splitHostPort(text) {
+    if (text.startsWith("[")) {
+      const close = text.indexOf("]");
+      if (close < 0) return { host: text, port: "" };
+      const after = text.slice(close + 1);
+      return { host: text.slice(1, close), port: after.startsWith(":") ? after.slice(1) : "" };
+    }
+    const colon = text.lastIndexOf(":");
+    if (colon < 0) return { host: percentDecode(text), port: "" };
+    return { host: percentDecode(text.slice(0, colon)), port: text.slice(colon + 1) };
+  }
+  function parseQuery(query) {
+    const params = /* @__PURE__ */ new Map();
+    for (const pair of query.split("&")) {
+      if (pair.length === 0) continue;
+      const equals = pair.indexOf("=");
+      const key = percentDecode(equals >= 0 ? pair.slice(0, equals) : pair);
+      const value = equals >= 0 ? percentDecode(pair.slice(equals + 1)) : "";
+      if (!params.has(key)) params.set(key, value);
+    }
+    return params;
+  }
+  function param(params, ...keys) {
+    for (const key of keys) {
+      const value = params.get(key);
+      if (value !== void 0 && value.trim().length > 0) return value.trim();
+    }
+    return "";
+  }
+  function flag(params, ...keys) {
+    return /^(?:1|true|yes)$/i.test(param(params, ...keys));
+  }
+  function finishNode(protocol, endpoint, outbound) {
+    const server = endpoint.host.trim();
+    if (server.length === 0 || /\s/.test(server)) return fail("\u7F3A\u5C11\u670D\u52A1\u5668\u5730\u5740");
+    const port = parsePortNumber(endpoint.port);
+    if (port === null) return fail(endpoint.port.length === 0 ? "\u7F3A\u5C11\u7AEF\u53E3" : `\u7AEF\u53E3\u4E0D\u5408\u6CD5\uFF1A${endpoint.port}`);
+    const name = endpoint.name.trim();
+    return ok({
+      name: name.length > 0 ? name : endpointLabel(server, port),
+      protocol,
+      server,
+      port,
+      outbound: { type: protocol, server, server_port: port, ...outbound }
+    });
+  }
+  var shadowsocksMethods = /* @__PURE__ */ new Set([
+    "2022-blake3-aes-128-gcm",
+    "2022-blake3-aes-256-gcm",
+    "2022-blake3-chacha20-poly1305",
+    "none",
+    "aes-128-gcm",
+    "aes-192-gcm",
+    "aes-256-gcm",
+    "chacha20-ietf-poly1305",
+    "xchacha20-ietf-poly1305",
+    "aes-128-ctr",
+    "aes-192-ctr",
+    "aes-256-ctr",
+    "aes-128-cfb",
+    "aes-192-cfb",
+    "aes-256-cfb",
+    "rc4-md5",
+    "chacha20-ietf",
+    "xchacha20"
+  ]);
+  var shadowsocks2022KeyLength = {
+    "2022-blake3-aes-128-gcm": 16,
+    "2022-blake3-aes-256-gcm": 32,
+    "2022-blake3-chacha20-poly1305": 32
+  };
+  function parseShadowsocks(line) {
+    const parts = splitLink(line);
+    let method;
+    let password;
+    let host = parts.host;
+    let port = parts.port;
+    if (parts.userinfo !== null) {
+      const userinfo = percentDecode(parts.userinfo);
+      const plain = userinfo.includes(":") ? userinfo : decodeBase64Text(userinfo);
+      if (plain === null || !plain.includes(":")) return fail("ss \u94FE\u63A5\u7684\u7528\u6237\u4FE1\u606F\u65E2\u4E0D\u662F base64(method:password) \u4E5F\u4E0D\u662F\u660E\u6587 method:password");
+      const colon = plain.indexOf(":");
+      method = plain.slice(0, colon);
+      password = plain.slice(colon + 1);
+    } else {
+      let body = line.slice("ss://".length);
+      const hash = body.indexOf("#");
+      if (hash >= 0) body = body.slice(0, hash);
+      const question = body.indexOf("?");
+      if (question >= 0) body = body.slice(0, question);
+      const decoded = decodeBase64Text(percentDecode(body.replace(/\/+$/, "")));
+      if (decoded === null) return fail("ss \u94FE\u63A5\u65E2\u4E0D\u662F SIP002 \u4E5F\u4E0D\u662F\u65E7\u5F0F base64 \u5199\u6CD5");
+      const at = decoded.lastIndexOf("@");
+      const colon = decoded.indexOf(":");
+      if (at < 0 || colon < 0 || colon > at) return fail("\u65E7\u5F0F ss \u94FE\u63A5\u89E3\u5F00\u540E\u4E0D\u662F method:password@host:port");
+      method = decoded.slice(0, colon);
+      password = decoded.slice(colon + 1, at);
+      const endpoint = splitHostPort(decoded.slice(at + 1).trim());
+      host = endpoint.host;
+      port = endpoint.port;
+    }
+    method = method.trim().toLowerCase();
+    if (!shadowsocksMethods.has(method)) return fail(`sing-box \u4E0D\u652F\u6301\u7684 Shadowsocks \u52A0\u5BC6\u65B9\u5F0F\uFF1A${method || "\uFF08\u7A7A\uFF09"}`);
+    const keyLength = shadowsocks2022KeyLength[method];
+    if (keyLength !== void 0) {
+      const valid = password.split(":").every((key) => decodeBase64(key)?.length === keyLength);
+      if (!valid) return fail(`${method} \u7684\u5BC6\u7801\u5FC5\u987B\u662F ${keyLength} \u5B57\u8282\u5BC6\u94A5\u7684 base64`);
+    }
+    const outbound = { method, password };
+    const plugin = parts.params.get("plugin");
+    if (plugin !== void 0 && plugin.trim().length > 0) {
+      const resolved = shadowsocksPlugin(plugin.trim());
+      if (!resolved.ok) return resolved;
+      outbound.plugin = resolved.plugin;
+      if (resolved.options) outbound.plugin_opts = resolved.options;
+    }
+    return finishNode("shadowsocks", { host, port, name: parts.name }, outbound);
+  }
+  function shadowsocksPlugin(value) {
+    const semicolon = value.indexOf(";");
+    const name = (semicolon >= 0 ? value.slice(0, semicolon) : value).trim();
+    const options = semicolon >= 0 ? value.slice(semicolon + 1).trim() : "";
+    if (name === "obfs-local" || name === "simple-obfs") {
+      const mode = /(?:^|;)obfs=([^;]*)/.exec(options)?.[1];
+      if (mode !== void 0 && mode !== "http" && mode !== "tls") return { ok: false, reason: `obfs-local \u4E0D\u8BA4\u8BC6\u7684 obfs \u6A21\u5F0F\uFF1A${mode}` };
+      return { ok: true, plugin: "obfs-local", options };
+    }
+    if (name === "v2ray-plugin") return { ok: true, plugin: "v2ray-plugin", options };
+    return { ok: false, reason: `\u9700\u8981\u63D2\u4EF6 ${name}\uFF0Csing-box \u53EA\u5185\u7F6E obfs-local \u4E0E v2ray-plugin` };
+  }
+  var vmessSecurities = /* @__PURE__ */ new Set(["auto", "none", "zero", "aes-128-gcm", "chacha20-poly1305", "aes-128-cfb"]);
+  function parseVMess(line) {
+    const payload = line.slice("vmess://".length).split("#")[0].split("?")[0].trim();
+    const decoded = decodeBase64Text(percentDecode(payload));
+    if (decoded === null) return fail("vmess \u94FE\u63A5\u4E0D\u662F v2rayN \u7684 base64 JSON \u5199\u6CD5");
+    let json;
+    try {
+      json = JSON.parse(decoded);
+    } catch {
+      return fail("vmess \u94FE\u63A5\u89E3\u5F00\u540E\u4E0D\u662F JSON\uFF08\u53EA\u8BA4 v2rayN \u5199\u6CD5\uFF09");
+    }
+    if (!isRecord2(json)) return fail("vmess \u94FE\u63A5\u89E3\u5F00\u540E\u4E0D\u662F JSON \u5BF9\u8C61");
+    const field = (key) => {
+      const value = json[key];
+      return typeof value === "string" ? value.trim() : typeof value === "number" ? String(value) : "";
+    };
+    const uuid = field("id");
+    if (uuid.length === 0) return fail("vmess \u94FE\u63A5\u7F3A\u5C11 id");
+    const security = (field("scy") || "auto").toLowerCase();
+    if (!vmessSecurities.has(security)) return fail(`sing-box \u4E0D\u652F\u6301\u7684 VMess \u52A0\u5BC6\u65B9\u5F0F\uFF1A${security}`);
+    const alterId = Number(field("aid") || "0");
+    const outbound = { uuid, security };
+    if (Number.isInteger(alterId) && alterId > 0) outbound.alter_id = alterId;
+    const tlsMode = field("tls").toLowerCase();
+    const host = field("host");
+    const network = (field("net") || "tcp").toLowerCase();
+    const transport = buildTransport({
+      network,
+      headerType: field("type"),
+      host,
+      path: field("path"),
+      // v2rayN 把 gRPC 的 serviceName 放在 path 里。
+      serviceName: field("path"),
+      tlsEnabled: tlsMode === "tls"
+    });
+    if (!transport.ok) return transport;
+    if (transport.transport) outbound.transport = transport.transport;
+    if (tlsMode === "tls") {
+      outbound.tls = buildTLS({
+        serverName: field("sni") || hostHeader(host),
+        insecure: /^(?:1|true)$/i.test(field("allowInsecure")),
+        alpn: splitList(field("alpn")),
+        fingerprint: field("fp")
+      });
+    } else if (tlsMode.length > 0 && tlsMode !== "none") {
+      return fail(`VMess \u4E0D\u652F\u6301\u7684 tls \u53D6\u503C\uFF1A${tlsMode}`);
+    }
+    return finishNode("vmess", { host: stripBrackets(field("add")), port: field("port"), name: field("ps") }, outbound);
+  }
+  function parseVLESS(line) {
+    const parts = splitLink(line);
+    const uuid = parts.userinfo === null ? "" : percentDecode(parts.userinfo).trim();
+    if (uuid.length === 0) return fail("vless \u94FE\u63A5\u7F3A\u5C11 uuid");
+    const encryption = param(parts.params, "encryption").toLowerCase();
+    if (encryption.length > 0 && encryption !== "none") return fail(`sing-box \u4E0D\u652F\u6301 VLESS \u52A0\u5BC6\uFF1A${encryption}`);
+    const outbound = { uuid };
+    const flow = param(parts.params, "flow").toLowerCase();
+    if (flow.length > 0) {
+      if (flow === "xtls-rprx-vision" || flow === "xtls-rprx-vision-udp443") outbound.flow = "xtls-rprx-vision";
+      else return fail(`sing-box \u4E0D\u652F\u6301\u7684 VLESS flow\uFF1A${flow}`);
+    }
+    const security = streamSecurity(parts.params, "none");
+    if (!security.ok) return security;
+    if (security.tls) outbound.tls = security.tls;
+    const transport = streamTransport(parts.params, security.tls !== void 0);
+    if (!transport.ok) return transport;
+    if (transport.transport) outbound.transport = transport.transport;
+    outbound.packet_encoding = "xudp";
+    return finishNode("vless", parts, outbound);
+  }
+  function parseTrojan(line) {
+    const parts = splitLink(line);
+    const password = parts.userinfo === null ? "" : percentDecode(parts.userinfo);
+    if (password.length === 0) return fail("trojan \u94FE\u63A5\u7F3A\u5C11\u5BC6\u7801");
+    const outbound = { password };
+    const security = streamSecurity(parts.params, "tls");
+    if (!security.ok) return security;
+    if (security.tls) outbound.tls = security.tls;
+    const transport = streamTransport(parts.params, security.tls !== void 0);
+    if (!transport.ok) return transport;
+    if (transport.transport) outbound.transport = transport.transport;
+    return finishNode("trojan", parts, outbound);
+  }
+  function streamSecurity(params, fallback) {
+    const security = (param(params, "security") || fallback).toLowerCase();
+    const host = param(params, "host");
+    const serverName = param(params, "sni", "peer", "serverName");
+    const fingerprint = param(params, "fp", "fingerprint");
+    const alpn = splitList(param(params, "alpn"));
+    const insecure = flag(params, "allowInsecure", "insecure", "allow_insecure");
+    switch (security) {
+      case "none":
+        return { ok: true };
+      case "tls":
+        return { ok: true, tls: buildTLS({ serverName: serverName || hostHeader(host), insecure, alpn, fingerprint }) };
+      case "reality": {
+        const publicKey = param(params, "pbk", "publicKey", "public-key");
+        const shortId = param(params, "sid", "shortId", "short-id");
+        if (!isRealityPublicKey(publicKey)) return { ok: false, reason: publicKey ? "Reality \u516C\u94A5\uFF08pbk\uFF09\u4E0D\u662F 32 \u5B57\u8282\u7684 base64url" : "Reality \u8282\u70B9\u7F3A\u5C11\u516C\u94A5\uFF08pbk\uFF09" };
+        if (!/^(?:[0-9a-fA-F]{2}){0,8}$/.test(shortId)) return { ok: false, reason: `Reality short id\uFF08sid\uFF09\u4E0D\u662F 0\u201316 \u4F4D\u7684\u5076\u6570\u4F4D\u5341\u516D\u8FDB\u5236\uFF1A${shortId}` };
+        return {
+          ok: true,
+          tls: buildTLS({ serverName, insecure: false, alpn, fingerprint: fingerprint || "chrome", reality: { publicKey, shortId } })
+        };
+      }
+      default:
+        return { ok: false, reason: `sing-box \u4E0D\u652F\u6301\u7684 security\uFF1A${security}` };
+    }
+  }
+  function streamTransport(params, tlsEnabled) {
+    return buildTransport({
+      network: (param(params, "type", "network", "net") || "tcp").toLowerCase(),
+      headerType: param(params, "headerType"),
+      host: param(params, "host"),
+      path: param(params, "path"),
+      serviceName: param(params, "serviceName", "service_name"),
+      tlsEnabled
+    });
+  }
+  function buildTransport(input) {
+    const hosts = splitList(input.host);
+    switch (input.network) {
+      case "tcp":
+      case "raw":
+      case "":
+        if (input.headerType.toLowerCase() !== "http") return { ok: true };
+        if (input.tlsEnabled) return { ok: false, reason: "TCP + HTTP \u4F2A\u88C5 + TLS \u7684\u7EC4\u5408 sing-box \u65E0\u6CD5\u5BF9\u5E94" };
+        return { ok: true, transport: compact({ type: "http", method: "GET", host: hosts.length ? hosts : void 0, path: firstPath(input.path) }) };
+      case "ws":
+      case "websocket":
+        return { ok: true, transport: webSocketTransport(input.path, hosts[0] ?? "") };
+      case "grpc":
+      case "gun":
+        return { ok: true, transport: compact({ type: "grpc", service_name: input.serviceName || void 0 }) };
+      case "http":
+      case "h2":
+        return { ok: true, transport: compact({ type: "http", host: hosts.length ? hosts : void 0, path: input.path || void 0 }) };
+      case "httpupgrade":
+        return { ok: true, transport: compact({ type: "httpupgrade", host: hosts[0], path: input.path || void 0 }) };
+      case "quic":
+        if (!input.tlsEnabled) return { ok: false, reason: "QUIC \u4F20\u8F93\u5FC5\u987B\u914D TLS" };
+        return { ok: true, transport: { type: "quic" } };
+      default:
+        return { ok: false, reason: `sing-box \u4E0D\u652F\u6301 ${input.network} \u4F20\u8F93` };
+    }
+  }
+  var earlyDataHeader = ["Sec-Web", "Socket-Protocol"].join("");
+  function webSocketTransport(path, host) {
+    const transport = { type: "ws" };
+    let cleanPath = path;
+    const question = path.indexOf("?");
+    if (question >= 0) {
+      const kept = [];
+      let earlyData = 0;
+      for (const pair of path.slice(question + 1).split("&")) {
+        const match = /^ed=(\d+)$/.exec(pair);
+        if (match) earlyData = Number(match[1]);
+        else if (pair.length > 0) kept.push(pair);
+      }
+      cleanPath = path.slice(0, question) + (kept.length ? `?${kept.join("&")}` : "");
+      if (earlyData > 0) {
+        transport.max_early_data = earlyData;
+        transport.early_data_header_name = earlyDataHeader;
+      }
+    }
+    if (cleanPath) transport.path = cleanPath;
+    if (host) transport.headers = { Host: host };
+    return transport;
+  }
+  var hysteria2Obfs = /* @__PURE__ */ new Set(["salamander", "gecko"]);
+  function parseHysteria2(line) {
+    const parts = splitLink(line);
+    const password = parts.userinfo === null ? "" : percentDecode(parts.userinfo);
+    const outbound = {};
+    if (password.length > 0) outbound.password = password;
+    const obfs = param(parts.params, "obfs").toLowerCase();
+    if (obfs.length > 0 && obfs !== "none") {
+      if (!hysteria2Obfs.has(obfs)) return fail(`sing-box \u4E0D\u652F\u6301\u7684 Hysteria2 \u6DF7\u6DC6\uFF1A${obfs}`);
+      outbound.obfs = { type: obfs, password: param(parts.params, "obfs-password", "obfsPassword", "obfs_password") };
+    }
+    outbound.tls = buildTLS({
+      serverName: param(parts.params, "sni", "peer"),
+      insecure: flag(parts.params, "insecure", "allowInsecure", "allow_insecure"),
+      alpn: splitList(param(parts.params, "alpn")),
+      fingerprint: ""
+    });
+    const ports = parsePortList([parts.port, param(parts.params, "mport")].filter((text) => text.length > 0).join(","));
+    if (ports === null) return fail(`\u7AEF\u53E3\u4E0D\u5408\u6CD5\uFF1A${parts.port}`);
+    const first = ports.length > 0 ? ports[0][0] : 443;
+    const hopping = ports.length > 1 || ports.length === 1 && ports[0][0] !== ports[0][1];
+    if (hopping) outbound.server_ports = ports.map(([start, end]) => `${start}:${end}`);
+    return finishNode("hysteria2", { host: parts.host, port: String(first), name: parts.name }, outbound);
+  }
+  var tuicCongestionControls = /* @__PURE__ */ new Set(["cubic", "new_reno", "bbr"]);
+  function parseTUIC(line) {
+    const parts = splitLink(line);
+    const userinfo = parts.userinfo === null ? "" : percentDecode(parts.userinfo);
+    const colon = userinfo.indexOf(":");
+    if (colon < 0) return fail("tuic \u94FE\u63A5\u7F3A\u5C11 uuid:password\uFF08sing-box \u53EA\u652F\u6301 TUIC v5\uFF09");
+    const uuid = userinfo.slice(0, colon).trim();
+    const password = userinfo.slice(colon + 1);
+    if (!isUUID(uuid)) return fail(`TUIC \u7684 uuid \u4E0D\u662F\u5408\u6CD5\u7684 UUID\uFF1A${uuid}`);
+    const outbound = { uuid, password };
+    const congestion = param(parts.params, "congestion_control", "congestion-control", "congestion").toLowerCase();
+    if (congestion.length > 0) {
+      if (!tuicCongestionControls.has(congestion)) return fail(`sing-box \u4E0D\u652F\u6301\u7684 TUIC \u62E5\u585E\u63A7\u5236\uFF1A${congestion}`);
+      outbound.congestion_control = congestion;
+    }
+    const relay = param(parts.params, "udp_relay_mode", "udp-relay-mode").toLowerCase();
+    if (relay === "native" || relay === "quic") outbound.udp_relay_mode = relay;
+    const alpn = splitList(param(parts.params, "alpn"));
+    const tls = buildTLS({
+      serverName: param(parts.params, "sni", "peer"),
+      insecure: flag(parts.params, "allow_insecure", "allowInsecure", "insecure"),
+      alpn: alpn.length > 0 ? alpn : ["h3"],
+      fingerprint: ""
+    });
+    if (flag(parts.params, "disable_sni", "disable-sni")) tls.disable_sni = true;
+    outbound.tls = tls;
+    return finishNode("tuic", parts, outbound);
+  }
+  function parseAnyTLS(line) {
+    const parts = splitLink(line);
+    const password = parts.userinfo === null ? "" : percentDecode(parts.userinfo);
+    if (password.length === 0) return fail("anytls \u94FE\u63A5\u7F3A\u5C11\u5BC6\u7801");
+    const network = (param(parts.params, "type", "network") || "tcp").toLowerCase();
+    if (network !== "tcp" && network !== "raw") return fail(`AnyTLS \u6CA1\u6709\u4F20\u8F93\u5C42\u9009\u9879\uFF08type=${network}\uFF09`);
+    const security = streamSecurity(parts.params, "tls");
+    if (!security.ok) return security;
+    if (!security.tls) return fail("AnyTLS \u5FC5\u987B\u8D70 TLS\uFF08security=none \u4E0D\u8BA4\uFF09");
+    return finishNode("anytls", { host: parts.host, port: parts.port || "443", name: parts.name }, { password, tls: security.tls });
+  }
+  var utlsFingerprints = /* @__PURE__ */ new Set(["chrome", "firefox", "edge", "safari", "360", "qq", "ios", "android", "random", "randomized"]);
+  function buildTLS(input) {
+    const tls = { enabled: true };
+    if (input.serverName) tls.server_name = input.serverName;
+    if (input.insecure) tls.insecure = true;
+    if (input.alpn.length > 0) tls.alpn = input.alpn;
+    if (input.fingerprint) {
+      const fingerprint = input.fingerprint.toLowerCase();
+      tls.utls = { enabled: true, fingerprint: utlsFingerprints.has(fingerprint) ? fingerprint : "chrome" };
+    }
+    if (input.reality) tls.reality = { enabled: true, public_key: input.reality.publicKey, short_id: input.reality.shortId };
+    return tls;
+  }
+  function hostHeader(host) {
+    const first = splitList(host)[0] ?? "";
+    return isIPAddress(first) ? "" : first;
+  }
+  function splitList(text) {
+    return text.split(",").map((item) => item.trim()).filter((item) => item.length > 0);
+  }
+  function firstPath(path) {
+    return splitList(path)[0];
+  }
+  function compact(object) {
+    for (const key of Object.keys(object)) if (object[key] === void 0) delete object[key];
+    return object;
+  }
+  function parsePortNumber(text) {
+    if (!/^\d{1,5}$/.test(text.trim())) return null;
+    const port = Number(text.trim());
+    return isValidPort(port) ? port : null;
+  }
+  function isValidPort(port) {
+    return Number.isInteger(port) && port >= 1 && port <= 65535;
+  }
+  function parsePortList(text) {
+    const ranges = [];
+    for (const item of splitList(text)) {
+      const bounds = item.split(/[-:]/);
+      if (bounds.length > 2) return null;
+      const start = parsePortNumber(bounds[0]);
+      const end = bounds.length === 2 ? parsePortNumber(bounds[1]) : start;
+      if (start === null || end === null || end < start) return null;
+      ranges.push([start, end]);
+    }
+    return ranges;
+  }
+  function isUUID(text) {
+    return /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(text);
+  }
+  function isRealityPublicKey(text) {
+    return /^[A-Za-z0-9_-]{43}$/.test(text) && decodeBase64(text)?.length === 32;
+  }
+  function isIPAddress(text) {
+    return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(text) || text.includes(":");
+  }
+  function stripBrackets(text) {
+    return text.startsWith("[") && text.endsWith("]") ? text.slice(1, -1) : text;
+  }
+  function isProxyProtocol(type) {
+    return proxyProtocols.includes(type);
+  }
+  function isRecord2(value) {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+  }
+  function safeStringify(value) {
+    try {
+      return JSON.stringify(value) ?? String(value);
+    } catch {
+      return String(value);
+    }
+  }
+  function errorMessage(error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  function ok(node) {
+    return { ok: true, node };
+  }
+  function fail(reason) {
+    return { ok: false, reason };
+  }
+  var base64Values = (() => {
+    const table = new Int8Array(128).fill(-1);
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for (let index = 0; index < alphabet.length; index += 1) table[alphabet.charCodeAt(index)] = index;
+    table["-".charCodeAt(0)] = 62;
+    table["_".charCodeAt(0)] = 63;
+    return table;
+  })();
+  function decodeBase64(text) {
+    const clean = text.replace(/\s+/g, "").replace(/={1,2}$/, "");
+    if (clean.length === 0 || clean.length % 4 === 1) return null;
+    const bytes = new Uint8Array(Math.floor(clean.length * 6 / 8));
+    let buffer = 0;
+    let bits = 0;
+    let index = 0;
+    for (let position = 0; position < clean.length; position += 1) {
+      const code = clean.charCodeAt(position);
+      const value = code < 128 ? base64Values[code] : -1;
+      if (value < 0) return null;
+      buffer = buffer << 6 | value;
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        bytes[index] = buffer >> bits & 255;
+        index += 1;
+        buffer &= (1 << bits) - 1;
+      }
+    }
+    return bytes;
+  }
+  function decodeUtf8(bytes) {
+    const units2 = [];
+    let output = "";
+    for (let index = 0; index < bytes.length; ) {
+      const lead = bytes[index];
+      let codePoint;
+      let length;
+      if (lead < 128) {
+        codePoint = lead;
+        length = 1;
+      } else if (lead >= 194 && lead <= 223) {
+        codePoint = lead & 31;
+        length = 2;
+      } else if (lead >= 224 && lead <= 239) {
+        codePoint = lead & 15;
+        length = 3;
+      } else if (lead >= 240 && lead <= 244) {
+        codePoint = lead & 7;
+        length = 4;
+      } else {
+        return null;
+      }
+      if (index + length > bytes.length) return null;
+      for (let offset = 1; offset < length; offset += 1) {
+        const next = bytes[index + offset];
+        if ((next & 192) !== 128) return null;
+        codePoint = codePoint << 6 | next & 63;
+      }
+      const minimum = length === 3 ? 2048 : length === 4 ? 65536 : 0;
+      if (codePoint < minimum || codePoint > 1114111 || codePoint >= 55296 && codePoint <= 57343) return null;
+      if (codePoint >= 65536) {
+        const offset = codePoint - 65536;
+        units2.push(55296 + (offset >> 10), 56320 + (offset & 1023));
+      } else {
+        units2.push(codePoint);
+      }
+      index += length;
+      if (units2.length >= 8192) {
+        output += String.fromCharCode.apply(null, units2);
+        units2.length = 0;
+      }
+    }
+    return output + String.fromCharCode.apply(null, units2);
+  }
+  function decodeBase64Text(text) {
+    const bytes = decodeBase64(text);
+    if (bytes === null) return null;
+    const decoded = decodeUtf8(bytes);
+    if (decoded === null || /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(decoded)) return null;
+    return decoded;
+  }
+  function percentDecode(text) {
+    if (!text.includes("%")) return text;
+    return text.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+      const bytes = new Uint8Array(run.length / 3);
+      for (let index = 0; index < bytes.length; index += 1) bytes[index] = parseInt(run.slice(index * 3 + 1, index * 3 + 3), 16);
+      return decodeUtf8(bytes) ?? run;
+    });
+  }
+
+  // extensions/proxy/src/rewrite.ts
+  var rewriteSections = {
+    "URL Rewrite": "url",
+    "Header Rewrite": "header",
+    "Body Rewrite": "body",
+    "Map Local": "mapLocal",
+    Script: "script"
+  };
+  var rewriteKindTitles = {
+    url: "URL \u6539\u5199",
+    header: "Header \u6539\u5199",
+    body: "Body \u6539\u5199",
+    mapLocal: "Map Local",
+    script: "\u811A\u672C"
+  };
+  var maximumInterceptRules = 2e3;
+  var maximumInterceptHosts = 2e3;
+  var maximumInterceptScripts = 32;
+  var maximumScriptBytes = 512 * 1024;
+  var defaultScriptMaxSize = 10 * 1024 * 1024;
+  var defaultScriptTimeout = 5;
+  var maximumScriptTimeout = 60;
+  var defaultScriptUpdateInterval = 86400;
+  var maximumLineLength = 1e3;
+  function tokenize(line) {
+    const tokens = [];
+    let current = "";
+    let quoted = false;
+    let started = false;
+    for (let index = 0; index < line.length; index += 1) {
+      const character = line[index];
+      if (quoted) {
+        if (character === "\\" && line[index + 1] === '"') {
+          current += '"';
+          index += 1;
+        } else if (character === '"') {
+          quoted = false;
+        } else {
+          current += character;
+        }
+        continue;
+      }
+      if (character === '"') {
+        quoted = true;
+        started = true;
+        continue;
+      }
+      if (/\s/.test(character)) {
+        if (started) tokens.push(current);
+        current = "";
+        started = false;
+        continue;
+      }
+      current += character;
+      started = true;
+    }
+    if (started) tokens.push(current);
+    return tokens;
+  }
+  function unquote(value) {
+    const trimmed = value.trim();
+    if (trimmed.length >= 2 && (trimmed.startsWith('"') && trimmed.endsWith('"') || trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+      return trimmed.slice(1, -1).replace(/\\"/g, '"');
+    }
+    return trimmed;
+  }
+  function regexProblem(pattern) {
+    if (pattern.length === 0) return "\u6B63\u5219\u662F\u7A7A\u7684";
+    if (pattern.length > 4096) return "\u6B63\u5219\u8D85\u8FC7 4096 \u4E2A\u5B57\u7B26";
+    let source = pattern;
+    let flags = "";
+    const inline = /^\(\?([imsx]+)\)/.exec(source);
+    if (inline) {
+      source = source.slice(inline[0].length);
+      flags = [...new Set(inline[1].replace(/x/g, "").split(""))].join("");
+    }
+    try {
+      new RegExp(source, flags);
+      return null;
+    } catch (error) {
+      return `\u6B63\u5219\u7F16\u4E0D\u51FA\u6765\uFF1A${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+  var headerNamePattern = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/;
+  var framingHeaders = /^(content-length|transfer-encoding)$/i;
+  function clip(text, limit) {
+    return text.length <= limit ? text : `${text.slice(0, limit - 1)}\u2026`;
+  }
+  function entryID(prefix, line, taken) {
+    const base = `${prefix}-${digest(line)}`;
+    let id = base;
+    for (let index = 2; taken.has(id); index += 1) id = `${base}-${index}`;
+    taken.add(id);
+    return id;
+  }
+  function scriptID(url) {
+    return `js-${digest(url.trim())}`;
+  }
+  function parseFlag(value, fallback) {
+    if (value === void 0) return fallback;
+    const normalized = unquote(value).toLowerCase();
+    if (["true", "1", "yes", "on"].includes(normalized)) return true;
+    if (["false", "0", "no", "off"].includes(normalized)) return false;
+    return fallback;
+  }
+  var rejectTypes = {
+    reject: { status: 404, body: "empty", title: "\u62D2\u7EDD\uFF08404\uFF09" },
+    "reject-200": { status: 200, body: "empty", title: "\u62D2\u7EDD\uFF08200 \u7A7A\u6B63\u6587\uFF09" },
+    "reject-img": { status: 200, body: "gif", title: "\u62D2\u7EDD\uFF081\xD71 \u56FE\uFF09" },
+    "reject-tinygif": { status: 200, body: "gif", title: "\u62D2\u7EDD\uFF081\xD71 \u56FE\uFF09" },
+    "reject-dict": { status: 200, body: "jsonObject", title: "\u62D2\u7EDD\uFF08{}\uFF09" },
+    "reject-array": { status: 200, body: "jsonArray", title: "\u62D2\u7EDD\uFF08[]\uFF09" }
+  };
+  function parseURLRewrite(line, origin, taken) {
+    const tokens = tokenize(line);
+    if (tokens.length < 2 || tokens.length > 3) return { ok: false, kind: "URL Rewrite", reason: "\u5199\u6CD5\u8BA4\u4E0D\u51FA\uFF1A\u8981\u300C\u6B63\u5219 \u66FF\u6362 \u7C7B\u578B\u300D\u4E09\u6BB5", sample: true };
+    let [pattern, replacement, type] = tokens;
+    if (type === void 0) {
+      if (rejectTypes[replacement.toLowerCase()]) {
+        type = replacement;
+        replacement = "_";
+      } else {
+        type = "header";
+      }
+    }
+    const lowered = type.toLowerCase();
+    const problem = regexProblem(pattern);
+    if (problem) return { ok: false, kind: "URL Rewrite", reason: problem, sample: true };
+    let action;
+    let title;
+    const reject = rejectTypes[lowered];
+    if (reject) {
+      action = { type: "reject", status: reject.status, body: reject.body };
+      title = reject.title;
+    } else if (lowered === "302" || lowered === "307") {
+      action = { type: "redirect", status: lowered === "302" ? 302 : 307, replacement };
+      title = `${lowered} \u2192 ${replacement}`;
+    } else if (lowered === "header") {
+      action = { type: "rewriteURL", replacement };
+      title = `\u6539\u5199\u4E3A ${replacement}`;
+    } else {
+      return { ok: false, kind: `URL Rewrite \xB7 ${type}`, reason: "\u8FD9\u4E00\u79CD\u6539\u5199\u672C\u671F\u4E0D\u505A\uFF08\u53EA\u8BA4 header\u3001302\u3001307 \u4E0E reject \u5BB6\u65CF\uFF09", sample: true };
+    }
+    const id = entryID("url", line, taken);
+    return {
+      ok: true,
+      entry: { id, kind: "url", origin, line: clip(line, maximumLineLength), rule: { id, phase: "request", url: pattern, action }, match: pattern, action: title }
+    };
+  }
+  function parseHeaderRewrite(line, origin, taken) {
+    const tokens = tokenize(line);
+    let phase = "request";
+    if (tokens[0] === "http-request" || tokens[0] === "http-response") {
+      phase = tokens[0] === "http-response" ? "response" : "request";
+      tokens.shift();
+    }
+    const [pattern, operation, field, ...rest] = tokens;
+    if (pattern === void 0 || operation === void 0 || field === void 0) {
+      return { ok: false, kind: "Header Rewrite", reason: "\u5199\u6CD5\u8BA4\u4E0D\u51FA\uFF1A\u8981\u300C\u6B63\u5219 \u52A8\u4F5C \u5934\u540D [\u503C]\u300D", sample: true };
+    }
+    const problem = regexProblem(pattern);
+    if (problem) return { ok: false, kind: "Header Rewrite", reason: problem, sample: true };
+    if (!headerNamePattern.test(field)) return { ok: false, kind: "Header Rewrite", reason: `\u300C${clip(field, 40)}\u300D\u4E0D\u662F\u5408\u6CD5\u7684\u5934\u540D`, sample: true };
+    if (framingHeaders.test(field)) return { ok: false, kind: "Header Rewrite", reason: "\u4E0D\u8BB8\u6539 Content-Length / Transfer-Encoding\uFF08Surge \u540C\u6837\u62D2\u7EDD\uFF09", sample: true };
+    let action;
+    let title;
+    switch (operation.toLowerCase()) {
+      case "header-add":
+        if (rest.length === 0) return { ok: false, kind: "Header Rewrite", reason: "header-add \u8981\u4E00\u4E2A\u503C", sample: true };
+        action = { type: "header", operation: "add", name: field, value: rest.join(" ") };
+        title = `\u52A0 ${field}: ${rest.join(" ")}`;
+        break;
+      case "header-del":
+        action = { type: "header", operation: "delete", name: field };
+        title = `\u5220 ${field}`;
+        break;
+      case "header-replace":
+        if (rest.length === 0) return { ok: false, kind: "Header Rewrite", reason: "header-replace \u8981\u4E00\u4E2A\u503C", sample: true };
+        action = { type: "header", operation: "replace", name: field, value: rest.join(" ") };
+        title = `\u6362 ${field} \u4E3A ${rest.join(" ")}`;
+        break;
+      case "header-replace-regex": {
+        const [regex, ...template] = rest;
+        if (regex === void 0) return { ok: false, kind: "Header Rewrite", reason: "header-replace-regex \u8981\u300C\u6B63\u5219 \u66FF\u6362\u300D", sample: true };
+        const valueProblem = regexProblem(regex);
+        if (valueProblem) return { ok: false, kind: "Header Rewrite", reason: valueProblem, sample: true };
+        action = { type: "header", operation: "replaceRegex", name: field, pattern: regex, value: template.join(" ") };
+        title = `${field} \u91CC ${regex} \u2192 ${template.join(" ")}`;
+        break;
+      }
+      default:
+        return { ok: false, kind: `Header Rewrite \xB7 ${operation}`, reason: "\u8BA4\u4E0D\u51FA\u7684\u52A8\u4F5C\uFF08\u53EA\u6709 header-add / header-del / header-replace / header-replace-regex\uFF09", sample: true };
+    }
+    const id = entryID("hdr", line, taken);
+    return {
+      ok: true,
+      entry: {
+        id,
+        kind: "header",
+        origin,
+        line: clip(line, maximumLineLength),
+        rule: { id, phase, url: pattern, action },
+        match: pattern,
+        action: `${phase === "response" ? "\u54CD\u5E94" : "\u8BF7\u6C42"} \xB7 ${title}`
+      }
+    };
+  }
+  function parseBodyRewrite(line, origin, taken) {
+    const tokens = tokenize(line);
+    const head = tokens.shift();
+    if (head === "http-request-jq" || head === "http-response-jq") return { ok: false, kind: "Body Rewrite \xB7 jq", reason: "jq \u6539\u5199\u8981 jq \u5F15\u64CE\uFF0C\u672C\u671F\u4E0D\u505A", sample: true };
+    if (head !== "http-request" && head !== "http-response") return { ok: false, kind: "Body Rewrite", reason: "\u8981\u4EE5 http-request \u6216 http-response \u5F00\u5934", sample: true };
+    const [pattern, ...pairs] = tokens;
+    if (pattern === void 0 || pairs.length === 0 || pairs.length % 2 !== 0) {
+      return { ok: false, kind: "Body Rewrite", reason: "\u5199\u6CD5\u8BA4\u4E0D\u51FA\uFF1A\u8981\u300C\u6B63\u5219 \u67E5\u627E \u66FF\u6362 [\u67E5\u627E \u66FF\u6362\u2026]\u300D", sample: true };
+    }
+    if (pairs.length / 2 > 32) return { ok: false, kind: "Body Rewrite", reason: "\u4E00\u6761\u81F3\u591A 32 \u7EC4\u66FF\u6362", sample: true };
+    const problem = regexProblem(pattern);
+    if (problem) return { ok: false, kind: "Body Rewrite", reason: problem, sample: true };
+    const replacements = [];
+    for (let index = 0; index < pairs.length; index += 2) {
+      const find = pairs[index];
+      const findProblem = regexProblem(find);
+      if (findProblem) return { ok: false, kind: "Body Rewrite", reason: findProblem, sample: true };
+      replacements.push({ pattern: find, replacement: pairs[index + 1] });
+    }
+    const phase = head === "http-response" ? "response" : "request";
+    const id = entryID("body", line, taken);
+    return {
+      ok: true,
+      entry: {
+        id,
+        kind: "body",
+        origin,
+        line: clip(line, maximumLineLength),
+        rule: { id, phase, url: pattern, action: { type: "body", replacements } },
+        match: pattern,
+        action: `${phase === "response" ? "\u54CD\u5E94" : "\u8BF7\u6C42"}\u6B63\u6587 \xB7 ${replacements.length} \u5904\u66FF\u6362`
+      }
+    };
+  }
+  function afterFirstToken(line) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('"')) {
+      for (let index = 1; index < trimmed.length; index += 1) {
+        if (trimmed[index] === "\\") {
+          index += 1;
+          continue;
+        }
+        if (trimmed[index] === '"') return trimmed.slice(index + 1);
+      }
+      return "";
+    }
+    const space = trimmed.search(/\s/);
+    return space < 0 ? "" : trimmed.slice(space);
+  }
+  function parseParams(text) {
+    const params = /* @__PURE__ */ new Map();
+    const pattern = /([A-Za-z][A-Za-z0-9-]*)\s*=\s*("(?:[^"\\]|\\.)*"|\S*)/g;
+    for (const match of text.matchAll(pattern)) params.set(match[1].toLowerCase(), unquote(match[2]));
+    return params;
+  }
+  function parseMapHeaders(value) {
+    const headers = [];
+    const push = (pair) => {
+      const colon = pair.indexOf(":");
+      if (colon <= 0) return false;
+      const name = pair.slice(0, colon).trim();
+      if (!headerNamePattern.test(name) || framingHeaders.test(name)) return false;
+      headers.push({ name, value: pair.slice(colon + 1).trim() });
+      return true;
+    };
+    for (const part of value.split("|").map((piece) => piece.trim()).filter((piece) => piece.length > 0)) {
+      if (part.includes(":")) {
+        if (!push(part)) return null;
+        continue;
+      }
+      const block = decodeBase64Text(part);
+      if (block === null) return null;
+      for (const headerLine of block.split(/\r?\n/).filter((entry) => entry.trim().length > 0)) {
+        if (!push(headerLine)) return null;
+      }
+    }
+    return headers;
+  }
+  function parseMapLocal(line, origin, taken) {
+    const tokens = tokenize(line);
+    const pattern = tokens[0];
+    if (pattern === void 0) return { ok: false, kind: "Map Local", reason: "\u5199\u6CD5\u8BA4\u4E0D\u51FA", sample: true };
+    const problem = regexProblem(pattern);
+    if (problem) return { ok: false, kind: "Map Local", reason: problem, sample: true };
+    const params = parseParams(afterFirstToken(line));
+    const dataType = (params.get("data-type") ?? "file").toLowerCase();
+    const data = params.get("data") ?? "";
+    const statusText = params.get("status-code") ?? "200";
+    const status = /^\d{3}$/.test(statusText) ? Number(statusText) : NaN;
+    if (!Number.isInteger(status) || status < 200 || status > 999) return { ok: false, kind: "Map Local", reason: "status-code \u8981 200\u2013999", sample: true };
+    const headers = params.has("header") ? parseMapHeaders(params.get("header") ?? "") : [];
+    if (headers === null) return { ok: false, kind: "Map Local", reason: "header \u8BFB\u4E0D\u51FA\uFF08\u8981\u300C\u540D:\u503C|\u540D:\u503C\u300D\uFF09", sample: true };
+    let body;
+    let contentType;
+    switch (dataType) {
+      case "text":
+        body = { encoding: "text", data };
+        contentType = "text/plain; charset=utf-8";
+        break;
+      case "base64":
+        if (decodeBase64(data) === null) return { ok: false, kind: "Map Local", reason: "data \u4E0D\u662F\u5408\u6CD5\u7684 base64", sample: true };
+        body = { encoding: "base64", data: data.replace(/\s+/g, "") };
+        contentType = "application/octet-stream";
+        break;
+      case "tiny-gif":
+        body = { encoding: "gif", data: "" };
+        contentType = "image/gif";
+        break;
+      case "file":
+        return { ok: false, kind: "Map Local \xB7 file", reason: "\u672C\u5730\u6587\u4EF6\u4E0E\u8FDC\u7A0B\u5730\u5740\u7684 Map Local \u672C\u671F\u4E0D\u505A\uFF08\u53EA\u8BA4 text\u3001base64\u3001tiny-gif\uFF09", sample: true };
+      default:
+        return { ok: false, kind: `Map Local \xB7 ${dataType}`, reason: "\u8BA4\u4E0D\u51FA\u7684 data-type", sample: true };
+    }
+    if (utf8Length(body.data) > 1024 * 1024) return { ok: false, kind: "Map Local", reason: "data \u8D85\u8FC7 1 MiB", sample: false };
+    if (!headers.some((header) => header.name.toLowerCase() === "content-type")) headers.unshift({ name: "Content-Type", value: contentType });
+    const id = entryID("map", line, taken);
+    return {
+      ok: true,
+      entry: {
+        id,
+        kind: "mapLocal",
+        origin,
+        line: clip(line, maximumLineLength),
+        rule: { id, phase: "request", url: pattern, action: { type: "mock", status, headers, body } },
+        match: pattern,
+        action: `\u76F4\u63A5\u56DE ${status} \xB7 ${dataType === "tiny-gif" ? "1\xD71 \u56FE" : dataType === "base64" ? "base64 \u6570\u636E" : `\u6587\u672C ${utf8Length(data)} B`}`
+      }
+    };
+  }
+  var scriptKeys = [
+    "type",
+    "pattern",
+    "script-path",
+    "requires-body",
+    "max-size",
+    "binary-body-mode",
+    "timeout",
+    "argument",
+    "script-update-interval",
+    "debug",
+    "engine",
+    "enable",
+    "full-header-mode",
+    "cronexp",
+    "event-name",
+    "wake-system"
+  ];
+  function parseScriptParams(text) {
+    const params = /* @__PURE__ */ new Map();
+    const split = new RegExp(`,\\s*(?=(?:${scriptKeys.map((key) => key.replace(/-/g, "\\-")).join("|")})\\s*=)`, "i");
+    for (const part of text.split(split)) {
+      const equals = part.indexOf("=");
+      if (equals <= 0) continue;
+      params.set(part.slice(0, equals).trim().toLowerCase(), unquote(part.slice(equals + 1)));
+    }
+    return params;
+  }
+  function parseScript(line, origin, taken) {
+    const trimmed = line.trim();
+    let name;
+    let params;
+    const legacy = /^(http-request|http-response)\s+(\S+)\s+(.*)$/.exec(trimmed);
+    if (legacy) {
+      params = parseScriptParams(legacy[3]);
+      params.set("type", legacy[1]);
+      params.set("pattern", unquote(legacy[2]));
+    } else {
+      const named = /^([^=]+?)\s*=\s*(.+)$/.exec(trimmed);
+      if (!named) return { ok: false, kind: "Script", reason: "\u5199\u6CD5\u8BA4\u4E0D\u51FA", sample: false };
+      name = named[1].trim();
+      params = parseScriptParams(named[2]);
+    }
+    const type = (params.get("type") ?? "generic").toLowerCase();
+    if (type !== "http-request" && type !== "http-response") return { ok: false, kind: `Script \xB7 ${type}`, reason: "\u8FD9\u4E00\u7C7B\u811A\u672C\u672C\u671F\u4E0D\u8DD1\uFF08\u53EA\u8DD1 http-request / http-response\uFF09", sample: false };
+    const pattern = params.get("pattern");
+    if (!pattern) return { ok: false, kind: "Script", reason: "\u6CA1\u6709 pattern", sample: false };
+    const problem = regexProblem(pattern);
+    if (problem) return { ok: false, kind: "Script", reason: problem, sample: false };
+    const path = params.get("script-path") ?? "";
+    if (!/^https:\/\/\S+$/i.test(path)) {
+      return { ok: false, kind: "Script \xB7 \u672C\u5730\u811A\u672C", reason: /^http:\/\//i.test(path) ? "\u811A\u672C\u5730\u5740\u8981 https" : "\u53EA\u8BA4 https \u5730\u5740\u7684\u811A\u672C\uFF08\u672C\u5730\u8DEF\u5F84\u672C\u671F\u4E0D\u505A\uFF09", sample: false };
+    }
+    const fileName = decodeURIComponent(path.split(/[?#]/)[0].split("/").pop() || "script.js");
+    const maxSizeText = params.get("max-size");
+    const maxSize = maxSizeText === void 0 ? defaultScriptMaxSize : Number(maxSizeText);
+    const timeoutText = params.get("timeout");
+    const timeout = timeoutText === void 0 ? defaultScriptTimeout : Number(timeoutText);
+    const intervalText = params.get("script-update-interval");
+    const interval = intervalText === void 0 ? defaultScriptUpdateInterval : Number(intervalText);
+    const script = {
+      id: scriptID(path),
+      name: clip(name ?? fileName, 128),
+      url: path.trim(),
+      updateInterval: Number.isFinite(interval) && interval > 0 ? Math.round(interval) : defaultScriptUpdateInterval
+    };
+    const phase = type === "http-response" ? "response" : "request";
+    const argument = params.get("argument");
+    const action = {
+      type: "script",
+      script: script.id,
+      requiresBody: parseFlag(params.get("requires-body"), false),
+      binaryBody: parseFlag(params.get("binary-body-mode"), false),
+      maxSize: Number.isInteger(maxSize) ? maxSize < 0 ? -1 : Math.min(maxSize, defaultScriptMaxSize) : defaultScriptMaxSize,
+      timeout: Number.isFinite(timeout) && timeout > 0 ? Math.min(timeout, maximumScriptTimeout) : defaultScriptTimeout,
+      ...argument !== void 0 && argument.length > 0 ? { argument: argument.slice(0, 8192) } : {}
+    };
+    const id = entryID("js", `${type} ${pattern} ${path}`, taken);
+    return {
+      ok: true,
+      entry: {
+        id,
+        kind: "script",
+        origin,
+        line: clip(line, maximumLineLength),
+        rule: { id, phase, url: pattern, action },
+        script,
+        ...params.has("enable") && !parseFlag(params.get("enable"), true) ? { disabledByDefault: true } : {},
+        match: pattern,
+        action: `${phase === "response" ? "\u54CD\u5E94" : "\u8BF7\u6C42"}\u811A\u672C \xB7 ${script.name}`
+      }
+    };
+  }
+  function parseRewriteLine(kind, line, origin, taken) {
+    switch (kind) {
+      case "url":
+        return parseURLRewrite(line, origin, taken);
+      case "header":
+        return parseHeaderRewrite(line, origin, taken);
+      case "body":
+        return parseBodyRewrite(line, origin, taken);
+      case "mapLocal":
+        return parseMapLocal(line, origin, taken);
+      case "script":
+        return parseScript(line, origin, taken);
+    }
+  }
+  function hostProblem(host) {
+    if (host.length === 0 || host.length > 261) return "\u957F\u5EA6\u8981 1\u2013261";
+    if (/^-?<[a-z-]+>/.test(host)) return "<ip-address> \u8FD9\u7C7B\u8BB0\u53F7\u672C\u671F\u4E0D\u8BA4";
+    if (!/^-?[A-Za-z0-9*?._\-[\]:]+$/.test(host)) return "\u53EA\u80FD\u6709\u5B57\u6BCD\u3001\u6570\u5B57\u3001. - * ? \u4E0E :\u7AEF\u53E3";
+    const port = /:(\d+)$/.exec(host.replace(/^\[.*\]/, ""));
+    if (port && Number(port[1]) > 65535) return "\u7AEF\u53E3\u8D85\u8FC7 65535";
+    return null;
+  }
+  function parseMitmSection(lines, note) {
+    const settings = { hostnames: [], disabled: [], skipCertVerify: false, quicBlock: true };
+    let seen = false;
+    const list2 = (value) => value.split(",").map((entry) => entry.trim()).filter((entry) => entry.length > 0);
+    for (const line of lines) {
+      const equals = line.indexOf("=");
+      if (equals <= 0) continue;
+      const key = line.slice(0, equals).trim().toLowerCase();
+      const value = line.slice(equals + 1).trim();
+      switch (key) {
+        case "hostname":
+          seen = true;
+          for (const host of list2(value)) {
+            const problem = hostProblem(host);
+            if (problem) note("[MITM] \u57DF\u540D", problem, host);
+            else settings.hostnames.push(host);
+          }
+          break;
+        case "hostname-disabled":
+          seen = true;
+          settings.disabled.push(...list2(value));
+          break;
+        case "skip-server-cert-verify":
+          seen = true;
+          settings.skipCertVerify = parseFlag(value, false);
+          break;
+        case "auto-quic-block":
+          seen = true;
+          settings.quicBlock = parseFlag(value, true);
+          break;
+        case "ca-p12":
+        case "ca-passphrase":
+        case "ca-keystore-name":
+        case "server-certificates":
+          note("[MITM] \u8BC1\u4E66", "\u7528 Jarvis \u81EA\u5DF1\u7684\u672C\u673A\u8BC1\u4E66\uFF1A\u914D\u7F6E\u91CC\u7684 CA \u4E0E\u53E3\u4EE4\u4E0D\u8BFB\u3001\u4E0D\u5B58");
+          break;
+        case "h2":
+        case "tcp-connection":
+        case "client-source-address":
+          note(`[MITM] ${key}`, key === "h2" ? "\u89E3\u5BC6\u540E\u53EA\u534F\u5546 HTTP/1.1" : "\u672C\u671F\u4E0D\u505A");
+          break;
+        default:
+          note(`[MITM] ${key}`, "\u8BA4\u4E0D\u51FA\u7684\u9879");
+      }
+    }
+    return seen ? settings : null;
+  }
+  function parseRewriteSection(kind, lines, taken, note) {
+    const entries = [];
+    for (const line of lines) {
+      const parsed = parseRewriteLine(kind, line, "surge", taken);
+      if (parsed.ok) entries.push(parsed.entry);
+      else note(`[${Object.keys(rewriteSections).find((name) => rewriteSections[name] === kind) ?? kind}] ${parsed.kind}`, parsed.reason, parsed.sample ? line : void 0);
+    }
+    return entries;
+  }
+  function parseSurgeRewrite(sections, note) {
+    const mitmLines = sections.get("MITM") ?? [];
+    const mitm = mitmLines.length > 0 ? parseMitmSection(mitmLines, note) : null;
+    const taken = /* @__PURE__ */ new Set();
+    const entries = [];
+    for (const [section, kind] of Object.entries(rewriteSections)) {
+      const lines = sections.get(section) ?? [];
+      if (lines.length > 0) entries.push(...parseRewriteSection(kind, lines, taken, note));
+    }
+    if (!mitm && entries.length === 0) return null;
+    const scripts = /* @__PURE__ */ new Map();
+    for (const entry of entries) if (entry.script && !scripts.has(entry.script.id)) scripts.set(entry.script.id, entry.script);
+    return { mitm, entries, scripts: [...scripts.values()] };
+  }
+  function rewriteCounts(entries) {
+    const counts = { url: 0, header: 0, body: 0, mapLocal: 0, script: 0 };
+    for (const entry of entries) counts[entry.kind] += 1;
+    return counts;
+  }
+  function normalizeRewriteState(raw) {
+    const source = typeof raw === "object" && raw !== null ? raw : {};
+    const strings = (value) => Array.isArray(value) ? value.filter((entry) => typeof entry === "string") : [];
+    const broken = {};
+    if (source.broken && typeof source.broken === "object") {
+      for (const [key, value] of Object.entries(source.broken)) if (typeof value === "string") broken[key] = value;
+    }
+    return { disabled: strings(source.disabled), enabled: strings(source.enabled), removedHosts: strings(source.removedHosts), broken };
+  }
+  function isEntryEnabled(entry, state) {
+    if (state.disabled.includes(entry.id)) return false;
+    if (entry.disabledByDefault) return state.enabled.includes(entry.id);
+    return true;
+  }
+  function effectiveHosts(mitm, manualHosts, state) {
+    const disabled = new Set((mitm?.disabled ?? []).map((host) => host.toLowerCase()));
+    const removed = new Set(state.removedHosts.map((host) => host.toLowerCase()));
+    const seen = /* @__PURE__ */ new Set();
+    const hosts = [];
+    for (const host of [...manualHosts, ...(mitm?.hostnames ?? []).filter((entry) => !removed.has(entry.toLowerCase()))]) {
+      const key = host.toLowerCase();
+      if (seen.has(key) || disabled.has(key) || disabled.has(key.replace(/^-/, "")) || state.broken[`host:${key}`] !== void 0) continue;
+      seen.add(key);
+      hosts.push(host);
+      if (hosts.length >= maximumInterceptHosts) break;
+    }
+    return hosts;
+  }
+  function buildInterceptConfig(inputs) {
+    const omitted = [];
+    const rules = [];
+    const scripts = /* @__PURE__ */ new Map();
+    for (const entry of inputs.entries) {
+      if (!isEntryEnabled(entry, inputs.state)) continue;
+      const broken = inputs.state.broken[entry.id];
+      if (broken !== void 0) {
+        omitted.push({ id: entry.id, reason: broken });
+        continue;
+      }
+      if (entry.kind === "script" && entry.script) {
+        const source = inputs.scriptSources[entry.script.id];
+        if (source === void 0) {
+          omitted.push({ id: entry.id, reason: "\u811A\u672C\u8FD8\u6CA1\u4E0B\u8F7D" });
+          continue;
+        }
+        if (inputs.state.broken[entry.script.id] !== void 0) {
+          omitted.push({ id: entry.id, reason: inputs.state.broken[entry.script.id] });
+          continue;
+        }
+        if (utf8Length(source) > maximumScriptBytes) {
+          omitted.push({ id: entry.id, reason: "\u811A\u672C\u8D85\u8FC7 512 KiB" });
+          continue;
+        }
+        if (!scripts.has(entry.script.id)) {
+          if (scripts.size >= maximumInterceptScripts) {
+            omitted.push({ id: entry.id, reason: `\u811A\u672C\u81F3\u591A ${maximumInterceptScripts} \u4E2A` });
+            continue;
+          }
+          scripts.set(entry.script.id, { id: entry.script.id, name: entry.script.name, source });
+        }
+      }
+      if (rules.length >= maximumInterceptRules) {
+        omitted.push({ id: entry.id, reason: `\u89C4\u5219\u81F3\u591A ${maximumInterceptRules} \u6761` });
+        continue;
+      }
+      rules.push(entry.rule);
+    }
+    return {
+      config: {
+        upstream: { host: "127.0.0.1", port: inputs.upstreamPort },
+        hosts: effectiveHosts(inputs.mitm, inputs.manualHosts, inputs.state),
+        verifyUpstream: !(inputs.mitm?.skipCertVerify ?? false),
+        rules,
+        scripts: [...scripts.values()]
+      },
+      omitted
+    };
+  }
+  function rejectedTarget(detail2, config) {
+    if (!detail2) return null;
+    const match = /^\/(rules|scripts|hosts)\/(\d+)(\S*)\s*:?\s*(.*)$/.exec(detail2.trim());
+    if (!match) return null;
+    const index = Number(match[2]);
+    const reason = clip(`\u5BBF\u4E3B\u62D2\u6536\uFF1A${match[4] || "\u4E0D\u5408\u6CD5"}`, 200);
+    if (match[1] === "rules") {
+      const rule = config.rules[index];
+      return rule ? { key: rule.id, reason } : null;
+    }
+    if (match[1] === "scripts") {
+      const script = config.scripts[index];
+      return script ? { key: script.id, reason } : null;
+    }
+    const host = config.hosts[index];
+    return host ? { key: `host:${host.toLowerCase()}`, reason } : null;
+  }
+  function escapeRegex(text) {
+    return text.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  function mitmFilter(hosts) {
+    const groups = /* @__PURE__ */ new Map();
+    for (const raw of hosts) {
+      if (raw.startsWith("-")) continue;
+      let host = raw.toLowerCase();
+      let port = 443;
+      const bracket = /^\[([^\]]+)\](?::(\d+))?$/.exec(host);
+      if (bracket) {
+        host = bracket[1];
+        if (bracket[2] !== void 0) port = Number(bracket[2]);
+      } else {
+        const withPort = /^(.*):(\d+)$/.exec(host);
+        if (withPort && !withPort[1].includes(":")) {
+          host = withPort[1];
+          port = Number(withPort[2]);
+        }
+      }
+      if (host.length === 0) continue;
+      const key = port === 0 ? "all" : String(port);
+      let group = groups.get(key);
+      if (!group) {
+        group = { ports: port === 0 ? null : [port], all: false, match: /* @__PURE__ */ new Map() };
+        groups.set(key, group);
+      }
+      const add2 = (field, value) => {
+        if (!group.match.has(field)) group.match.set(field, /* @__PURE__ */ new Set());
+        group.match.get(field).add(value);
+      };
+      if (host === "*") {
+        group.all = true;
+      } else if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+        add2("ip_cidr", `${host}/32`);
+      } else if (host.includes(":")) {
+        add2("ip_cidr", `${host}/128`);
+      } else if (!/[*?]/.test(host)) {
+        add2("domain", host);
+      } else if (/^\*\.[^*?]+$/.test(host)) {
+        add2("domain_suffix", host.slice(2));
+      } else {
+        add2("domain_regex", `^${escapeRegex(host).replace(/\*/g, ".*").replace(/\?/g, ".")}$`);
+      }
+    }
+    return [...groups.values()].map((group) => ({
+      ports: group.ports,
+      match: group.all ? {} : Object.fromEntries([...group.match].map(([field, values]) => [field, [...values]]))
+    }));
+  }
+
   // extensions/proxy/src/surge.ts
   function splitSections(text) {
     const sections = /* @__PURE__ */ new Map();
@@ -1504,7 +2920,7 @@
       if (value === void 0) return null;
       return value === "true" || value === "1" || value === "yes";
     };
-    const servers = list(values.get("dns-server")).filter((server) => server === "system" || isIPAddress(server));
+    const servers = list(values.get("dns-server")).filter((server) => server === "system" || isIPAddress2(server));
     return {
       tunExcludedRoutes: list(values.get("tun-excluded-routes")).map(toCIDR).filter((value) => value !== null),
       bypassTun: list(values.get("bypass-tun")).map(toCIDR).filter((value) => value !== null),
@@ -1515,13 +2931,13 @@
       ipv6: flag2("ipv6")
     };
   }
-  function isIPAddress(value) {
+  function isIPAddress2(value) {
     if (/^(\d{1,3})(\.\d{1,3}){3}$/.test(value)) return value.split(".").every((part) => Number(part) <= 255);
     return /^[0-9a-f:]+$/i.test(value) && value.includes(":") && value.split("::").length <= 2;
   }
   function toCIDR(value) {
     const [address, prefix] = value.split("/");
-    if (!isIPAddress(address)) return null;
+    if (!isIPAddress2(address)) return null;
     const v6 = address.includes(":");
     if (prefix === void 0) return `${address}/${v6 ? 128 : 32}`;
     if (!/^\d{1,3}$/.test(prefix) || Number(prefix) > (v6 ? 128 : 32)) return null;
@@ -1825,29 +3241,23 @@
       const server = /^server:(.+)$/i.exec(value);
       if (server) {
         const target = server[1].trim();
-        if (isIPAddress(target)) entries.push({ kind: "server", domain, server: target });
+        if (isIPAddress2(target)) entries.push({ kind: "server", domain, server: target });
         else noteUnsupported(unsupported, "[Host] server:", target === "system" || target === "syslib" ? "\u4EA4\u7ED9\u7CFB\u7EDF\u89E3\u6790\u5C31\u662F\u9ED8\u8BA4\u884C\u4E3A" : "\u53EA\u8BA4 IP \u5199\u7684 DNS", line);
         continue;
       }
       const addresses = list(value);
-      if (addresses.length > 0 && addresses.every(isIPAddress)) entries.push({ kind: "address", domain, addresses });
+      if (addresses.length > 0 && addresses.every(isIPAddress2)) entries.push({ kind: "address", domain, addresses });
       else noteUnsupported(unsupported, "[Host] \u522B\u540D", "\u57DF\u540D\u6307\u5411\u53E6\u4E00\u4E2A\u57DF\u540D\uFF08CNAME \u5F0F\uFF09\u8F6C\u4E0D\u4E86", line);
     }
     return entries;
   }
   var countOnlySections = {
     Proxy: "\u8282\u70B9\u6765\u81EA\u8BA2\u9605\uFF1A\u672C\u671F\u4E0D\u4ECE Surge \u914D\u7F6E\u5BFC\u5165\u8282\u70B9",
-    MITM: "sing-box \u4E0D\u505A HTTPS \u89E3\u5BC6",
-    Script: "sing-box \u4E0D\u8DD1\u811A\u672C",
-    "URL Rewrite": "\u8981\u89E3\u5F00 HTTPS \u6B63\u6587\u624D\u80FD\u6539\u5199",
-    "Header Rewrite": "\u8981\u89E3\u5F00 HTTPS \u6B63\u6587\u624D\u80FD\u6539\u5199",
-    "Body Rewrite": "\u8981\u89E3\u5F00 HTTPS \u6B63\u6587\u624D\u80FD\u6539\u5199",
-    "Map Local": "\u8981\u89E3\u5F00 HTTPS \u6B63\u6587\u624D\u80FD\u66FF\u6362",
     "SSID Setting": "Surge \u4E13\u6709\u7684\u73AF\u5883\u6761\u4EF6",
     WireGuard: "\u8282\u70B9\u6765\u81EA\u8BA2\u9605",
     Panel: "Surge \u7684\u9762\u677F"
   };
-  var handledSections = /* @__PURE__ */ new Set(["General", "Rule", "Proxy Group", "Host", "Replica"]);
+  var handledSections = /* @__PURE__ */ new Set(["General", "Rule", "Proxy Group", "Host", "Replica", "MITM", "URL Rewrite", "Header Rewrite", "Body Rewrite", "Map Local", "Script"]);
   function convertSurgeProfile(text, sourceName, now) {
     const sections = splitSections(text);
     const unsupported = /* @__PURE__ */ new Map();
@@ -1861,6 +3271,7 @@
     note(parsed.final);
     const groups = resolveGroups(parseGroups(sections.get("Proxy Group") ?? []), referenced);
     const hosts = parseHosts(sections.get("Host") ?? [], unsupported);
+    const rewrite = parseSurgeRewrite(sections, (kind, reason, sample) => noteUnsupported(unsupported, kind, reason, sample ?? null));
     for (const [name, reason] of Object.entries(countOnlySections)) {
       const lines = sections.get(name)?.length ?? 0;
       if (lines > 0) unsupported.set(`[${name}]`, { kind: `[${name}]`, count: lines, samples: [], reason });
@@ -1881,12 +3292,14 @@
       hosts,
       ruleSets: parsed.ruleSets,
       geoip: parsed.geoip,
+      rewrite,
       report: {
         ruleLines: parsed.count,
         converted: parsed.converted,
         unsupported: [...unsupported.values()].sort((a, b) => b.count - a.count),
         sections: [...sections].filter(([name, lines]) => name !== "" && lines.length > 0).map(([name, lines]) => ({ name, lines: lines.length })),
-        compiledRules: parsed.rules.length
+        compiledRules: parsed.rules.length,
+        rewrite: rewrite ? { mitmHosts: rewrite.mitm?.hostnames.length ?? 0, counts: rewriteCounts(rewrite.entries), scripts: rewrite.scripts.length } : null
       }
     };
   }
@@ -1937,6 +3350,8 @@
   // extensions/proxy/src/singbox-config.ts
   var clashModeNames = { rule: "Rule", global: "Global", direct: "Direct" };
   var MIXED_INBOUND_TAG = "mixed-in";
+  var INTERCEPT_INBOUND_TAG = "intercept-in";
+  var TUN_INBOUND_TAG = "tun-in";
   var LOCAL_DNS_TAG = "local";
   var RULE_SET_HTTP_CLIENT_TAG = "rule-set-direct";
   var chinaRuleSets = [
@@ -2012,6 +3427,9 @@
     };
     if (tunnel) push({ kind: "plumbing" }, { protocol: "dns", action: "hijack-dns" });
     push({ kind: "lan" }, { ip_is_private: true, domain_suffix: ["localhost", "local"], action: "route", outbound: DIRECT_TAG });
+    if (options.intercept) {
+      for (const [what, rule] of interceptRules(options.intercept, tunnel)) push({ kind: "intercept", what }, rule);
+    }
     push({ kind: "mode", mode: "direct" }, { clash_mode: clashModeNames.direct, action: "route", outbound: DIRECT_TAG });
     push({ kind: "mode", mode: "global" }, { clash_mode: clashModeNames.global, action: "route", outbound: SELECTOR_TAG });
     push({ kind: "page" }, ...compilePageRules(options.pageRules ?? [], tags));
@@ -2038,6 +3456,21 @@
       remoteSets.push(...chinaRuleSets);
     }
     return { rules, origins, final, finalFromSurge, remoteSets, inlineSets };
+  }
+  function interceptRules(routing, tunnel) {
+    const inbound = tunnel ? [MIXED_INBOUND_TAG, TUN_INBOUND_TAG] : [MIXED_INBOUND_TAG];
+    const rules = [];
+    if (routing.quicBlock) {
+      for (const group of routing.mitm) {
+        if (group.ports !== null && !group.ports.includes(443)) continue;
+        rules.push(["quic", { inbound, network: "udp", port: 443, ...group.match, action: "reject" }]);
+      }
+    }
+    for (const group of routing.mitm) {
+      rules.push(["mitm", { inbound, network: "tcp", ...group.ports ? { port: group.ports } : {}, ...group.match, action: "route", outbound: INTERCEPT_TAG }]);
+    }
+    if (routing.plainHTTP) rules.push(["http", { inbound, network: "tcp", protocol: "http", action: "route", outbound: INTERCEPT_TAG }]);
+    return rules;
   }
   function buildConfig(options) {
     validate(options);
@@ -2075,7 +3508,10 @@
     const config = {
       log: { level: "info", timestamp: true },
       dns: buildDNS({ tunnel, fakeIP, surge, chinaRules: !surge && options.chinaRules }),
-      inbounds: [{ type: "mixed", tag: MIXED_INBOUND_TAG, listen: "127.0.0.1", listen_port: options.mixedPort }],
+      inbounds: [
+        { type: "mixed", tag: MIXED_INBOUND_TAG, listen: "127.0.0.1", listen_port: options.mixedPort },
+        ...options.intercept ? [{ type: "mixed", tag: INTERCEPT_INBOUND_TAG, listen: "127.0.0.1", listen_port: options.intercept.returnPort }] : []
+      ],
       outbounds: [
         {
           type: "selector",
@@ -2089,7 +3525,9 @@
         { type: "urltest", tag: URLTEST_TAG, outbounds: names, url: options.testURL },
         ...groupOutbounds,
         ...nodes.map((node) => ({ type: node.outbound.type, tag: node.name, ...cloneOutbound(node.outbound) })),
-        { type: "direct", tag: DIRECT_TAG }
+        { type: "direct", tag: DIRECT_TAG },
+        // 交给宿主拦截器（M-2）。TUN 下 `auto_detect_interface` 会把出站绑到物理网卡，连 127.0.0.1 就连不上了：显式绑回环。
+        ...options.intercept ? [{ type: "http", tag: INTERCEPT_TAG, server: "127.0.0.1", server_port: options.intercept.port, ...tunnel ? { bind_interface: "lo0" } : {} }] : []
       ],
       route,
       experimental: {
@@ -2258,6 +3696,12 @@
     if (options.controlSecret.length === 0) throw new Error("\u63A7\u5236\u53E3\u7684 secret \u4E0D\u80FD\u4E3A\u7A7A");
     if (!/^https?:\/\/\S+$/i.test(options.testURL)) throw new Error(`\u5EF6\u8FDF\u6D4B\u8BD5\u5730\u5740\u5FC5\u987B\u662F http(s) \u5730\u5740\uFF1A${options.testURL}`);
     if (!Object.prototype.hasOwnProperty.call(clashModeNames, options.mode)) throw new Error(`\u4E0D\u8BA4\u8BC6\u7684\u51FA\u7AD9\u6A21\u5F0F\uFF1A${options.mode}`);
+    if (options.intercept) {
+      const { port, returnPort } = options.intercept;
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`\u62E6\u622A\u5668\u7AEF\u53E3\u4E0D\u5408\u6CD5\uFF1A${port}`);
+      if (!Number.isInteger(returnPort) || returnPort < 1024 || returnPort > 65535) throw new Error(`\u62E6\u622A\u5668\u56DE\u6D41\u7AEF\u53E3\u5FC5\u987B\u662F 1024\u201365535 \u4E4B\u95F4\u7684\u6574\u6570\uFF1A${returnPort}`);
+      if (returnPort === options.mixedPort || returnPort === options.controlPort) throw new Error(`\u62E6\u622A\u5668\u56DE\u6D41\u7AEF\u53E3\u4E0D\u80FD\u4E0E\u672C\u5730\u7AEF\u53E3\u3001\u63A7\u5236\u7AEF\u53E3\u76F8\u540C\uFF1A${returnPort}`);
+    }
   }
 
   // extensions/proxy/src/traffic.ts
@@ -2267,7 +3711,7 @@
     if (!match) return null;
     return { level: match[1], id: match[2], text: match[3] };
   }
-  function splitHostPort(value) {
+  function splitHostPort2(value) {
     const bracket = /^\[([^\]]+)\]:(\d+)$/.exec(value);
     if (bracket) return { host: bracket[1].toLowerCase(), port: Number(bracket[2]) };
     const plain = /^(.*):(\d+)$/.exec(value);
@@ -2312,7 +3756,7 @@
           const attempt2 = this.attempts.get(id) ?? this.start(id, now);
           if (inbound[1] === "from") attempt2.source = inbound[2];
           else {
-            const { host, port } = splitHostPort(inbound[2]);
+            const { host, port } = splitHostPort2(inbound[2]);
             attempt2.host = host;
             attempt2.port = port;
           }
@@ -2487,8 +3931,15 @@
     tun: false,
     dnsMode: "fakeip",
     tunStack: "mixed",
-    useSurgeRules: true
+    useSurgeRules: true,
+    mitm: false,
+    interceptPort: 19092
   };
+  function interceptReturnPort(controlPort, mixedPort) {
+    let port = controlPort + 2 <= 65535 ? controlPort + 2 : controlPort - 2;
+    if (port === mixedPort) port = port + 1 <= 65535 ? port + 1 : port - 3;
+    return port;
+  }
   function normalizePreferences(raw) {
     const source = raw ?? {};
     const port = (value, fallback) => typeof value === "number" && Number.isInteger(value) && value >= 1024 && value <= 65535 ? value : fallback;
@@ -2511,7 +3962,9 @@
       tun: flag2(source.tun, defaultPreferences.tun),
       dnsMode: source.dnsMode === "realip" ? "realip" : "fakeip",
       tunStack: source.tunStack === "system" || source.tunStack === "gvisor" ? source.tunStack : "mixed",
-      useSurgeRules: flag2(source.useSurgeRules, defaultPreferences.useSurgeRules)
+      useSurgeRules: flag2(source.useSurgeRules, defaultPreferences.useSurgeRules),
+      mitm: false,
+      interceptPort: interceptReturnPort(port(source.controlPort, defaultPreferences.controlPort), port(source.mixedPort, defaultPreferences.mixedPort))
     };
   }
   var defaultSelection = { mode: "rule", node: URLTEST_TAG, tun: null, groups: {} };
@@ -2916,696 +4369,6 @@
     return model;
   }
 
-  // extensions/proxy/src/subscription.ts
-  var skippedLineLimit = 200;
-  function parseSubscription(text) {
-    const body = text.trim();
-    if (body.length === 0) return { format: "links", nodes: [], skipped: [] };
-    if (body.startsWith("{")) return parseSingBoxDocument(body);
-    if (/^<(?:!doctype|html|\?xml)/i.test(body)) {
-      return { format: "links", nodes: [], skipped: [whole(body, "\u6536\u5230\u7684\u662F\u7F51\u9875\u800C\u4E0D\u662F\u8BA2\u9605\u5185\u5BB9\uFF1A\u8BA2\u9605\u5730\u5740\u53EF\u80FD\u586B\u9519\u4E86\uFF0C\u6216\u8005\u8BA2\u9605\u5DF2\u7ECF\u8FC7\u671F")] };
-    }
-    if (/^proxies\s*:/m.test(body)) {
-      return { format: "links", nodes: [], skipped: [whole(body, "\u8FD9\u662F Clash YAML \u683C\u5F0F\u7684\u8BA2\u9605\uFF0C\u672C\u671F\u53EA\u8BA4\u5206\u4EAB\u94FE\u63A5\u4E0E sing-box JSON")] };
-    }
-    if (body.includes("://")) return { format: "links", ...parseLinkLines(body) };
-    const decoded = decodeBase64Text(body);
-    if (decoded !== null) {
-      if (decoded.includes("://")) return { format: "base64", ...parseLinkLines(decoded) };
-      return { format: "base64", nodes: [], skipped: [whole(decoded, "base64 \u89E3\u5F00\u4E4B\u540E\u4E0D\u662F\u5206\u4EAB\u94FE\u63A5")] };
-    }
-    return { format: "links", ...parseLinkLines(body) };
-  }
-  function parseLinkLines(text) {
-    const nodes = [];
-    const skipped = [];
-    const used = new Set(reservedTags);
-    for (const raw of text.split(/\r\n|\r|\n/)) {
-      const line = raw.trim();
-      if (line.length === 0) continue;
-      const result = parseShareLink(line);
-      if (result.ok) nodes.push(withUniqueName(result.node, used));
-      else skipped.push({ line: clampLine(line), reason: result.reason });
-    }
-    return { nodes, skipped };
-  }
-  function withUniqueName(node, used) {
-    const name = claimUniqueName(node.name, used);
-    return name === node.name ? node : { ...node, name };
-  }
-  function whole(text, reason) {
-    const first = text.split(/\r\n|\r|\n/).find((line) => line.trim().length > 0) ?? "";
-    return { line: clampLine(first.trim()), reason };
-  }
-  function clampLine(line) {
-    if (line.length <= skippedLineLimit) return line;
-    let cut = line.slice(0, skippedLineLimit - 1);
-    if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
-    return `${cut}\u2026`;
-  }
-  var nonNodeOutboundTypes = /* @__PURE__ */ new Set(["selector", "urltest", "direct", "block", "dns"]);
-  function parseSingBoxDocument(body) {
-    let document;
-    try {
-      document = JSON.parse(body);
-    } catch (error) {
-      return { format: "sing-box", nodes: [], skipped: [whole(body, `JSON \u89E3\u6790\u5931\u8D25\uFF1A${errorMessage(error)}`)] };
-    }
-    const outbounds = isRecord2(document) ? document.outbounds : void 0;
-    if (!Array.isArray(outbounds)) {
-      return { format: "sing-box", nodes: [], skipped: [whole(body, "JSON \u91CC\u6CA1\u6709 outbounds \u6570\u7EC4\uFF0C\u4E0D\u662F sing-box \u914D\u7F6E")] };
-    }
-    const nodes = [];
-    const skipped = [];
-    const used = new Set(reservedTags);
-    outbounds.forEach((item, index) => {
-      const result = singBoxOutboundNode(item);
-      if (result === null) return;
-      if (result.ok) nodes.push(withUniqueName(result.node, used));
-      else skipped.push({ line: clampLine(`outbounds[${index}] ${safeStringify(item)}`), reason: result.reason });
-    });
-    const endpoints = isRecord2(document) ? document.endpoints : void 0;
-    if (Array.isArray(endpoints)) {
-      endpoints.forEach((item, index) => {
-        const type = isRecord2(item) && typeof item.type === "string" ? item.type : "\u672A\u77E5";
-        skipped.push({ line: clampLine(`endpoints[${index}] ${safeStringify(item)}`), reason: `\u672C\u671F\u4E0D\u652F\u6301 ${type} \u7AEF\u70B9\uFF08endpoint\uFF09` });
-      });
-    }
-    return { format: "sing-box", nodes, skipped };
-  }
-  function singBoxOutboundNode(item) {
-    if (!isRecord2(item)) return fail("\u4E0D\u662F\u4E00\u4E2A\u51FA\u7AD9\u5BF9\u8C61");
-    const type = typeof item.type === "string" ? item.type : "";
-    if (nonNodeOutboundTypes.has(type)) return null;
-    if (!isProxyProtocol(type)) return fail(type ? `\u672C\u671F\u4E0D\u652F\u6301 ${type} \u51FA\u7AD9` : "\u51FA\u7AD9\u6CA1\u6709 type");
-    if (typeof item.detour === "string" && item.detour.length > 0) return fail("\u7ECF\u7531\u53E6\u4E00\u4E2A\u51FA\u7AD9\uFF08detour\uFF09\u7684\u94FE\u5F0F\u8282\u70B9\u672C\u671F\u4E0D\u652F\u6301");
-    const server = typeof item.server === "string" ? stripBrackets(item.server.trim()) : "";
-    if (server.length === 0) return fail("\u51FA\u7AD9\u6CA1\u6709 server");
-    let port = typeof item.server_port === "number" && isValidPort(item.server_port) ? item.server_port : 0;
-    if (port === 0 && type === "hysteria2" && Array.isArray(item.server_ports)) {
-      const first = item.server_ports[0];
-      port = typeof first === "string" ? parsePortNumber(first.split(/[:-]/)[0]) ?? 0 : 0;
-    }
-    if (port === 0) return fail("\u51FA\u7AD9\u6CA1\u6709\u5408\u6CD5\u7684 server_port");
-    if (type === "anytls" && !(isRecord2(item.tls) && item.tls.enabled === true)) return fail("AnyTLS \u5FC5\u987B\u5F00 TLS");
-    const outbound = JSON.parse(JSON.stringify(item));
-    const tag = typeof outbound.tag === "string" ? outbound.tag.trim() : "";
-    delete outbound.tag;
-    delete outbound.domain_resolver;
-    delete outbound.domain_strategy;
-    outbound.server = server;
-    return ok({ name: tag || endpointLabel(server, port), protocol: type, server, port, outbound });
-  }
-  function parseShareLink(line) {
-    const match = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(line);
-    if (!match) return fail("\u4E0D\u662F\u5206\u4EAB\u94FE\u63A5");
-    const scheme = match[1].toLowerCase();
-    try {
-      switch (scheme) {
-        case "ss":
-          return parseShadowsocks(line);
-        case "vmess":
-          return parseVMess(line);
-        case "vless":
-          return parseVLESS(line);
-        case "trojan":
-          return parseTrojan(line);
-        case "hysteria2":
-        case "hy2":
-          return parseHysteria2(line);
-        case "tuic":
-          return parseTUIC(line);
-        case "anytls":
-          return parseAnyTLS(line);
-        case "ssr":
-          return fail("sing-box \u4E0D\u652F\u6301 ShadowsocksR");
-        case "hysteria":
-          return fail("\u672C\u671F\u4E0D\u652F\u6301 Hysteria\uFF08\u7B2C\u4E00\u7248\uFF09\u94FE\u63A5\uFF0C\u53EA\u8BA4 hysteria2");
-        default:
-          return fail(`\u672C\u671F\u4E0D\u652F\u6301 ${scheme}:// \u94FE\u63A5`);
-      }
-    } catch (error) {
-      return fail(`\u89E3\u6790\u51FA\u9519\uFF1A${errorMessage(error)}`);
-    }
-  }
-  function splitLink(line) {
-    let rest = line.slice(line.indexOf("://") + 3);
-    let fragment = "";
-    const hash = rest.indexOf("#");
-    if (hash >= 0) {
-      fragment = rest.slice(hash + 1);
-      rest = rest.slice(0, hash);
-    }
-    let query = "";
-    const question = rest.indexOf("?");
-    if (question >= 0) {
-      query = rest.slice(question + 1);
-      rest = rest.slice(0, question);
-    }
-    let userinfo = null;
-    const at = rest.lastIndexOf("@");
-    if (at >= 0) {
-      userinfo = rest.slice(0, at);
-      rest = rest.slice(at + 1);
-    }
-    const slash = rest.indexOf("/");
-    const hostPort = slash >= 0 ? rest.slice(0, slash) : rest;
-    const { host, port } = splitHostPort2(hostPort);
-    return { userinfo, host, port, params: parseQuery(query), name: percentDecode(fragment).trim() };
-  }
-  function splitHostPort2(text) {
-    if (text.startsWith("[")) {
-      const close = text.indexOf("]");
-      if (close < 0) return { host: text, port: "" };
-      const after = text.slice(close + 1);
-      return { host: text.slice(1, close), port: after.startsWith(":") ? after.slice(1) : "" };
-    }
-    const colon = text.lastIndexOf(":");
-    if (colon < 0) return { host: percentDecode(text), port: "" };
-    return { host: percentDecode(text.slice(0, colon)), port: text.slice(colon + 1) };
-  }
-  function parseQuery(query) {
-    const params = /* @__PURE__ */ new Map();
-    for (const pair of query.split("&")) {
-      if (pair.length === 0) continue;
-      const equals = pair.indexOf("=");
-      const key = percentDecode(equals >= 0 ? pair.slice(0, equals) : pair);
-      const value = equals >= 0 ? percentDecode(pair.slice(equals + 1)) : "";
-      if (!params.has(key)) params.set(key, value);
-    }
-    return params;
-  }
-  function param(params, ...keys) {
-    for (const key of keys) {
-      const value = params.get(key);
-      if (value !== void 0 && value.trim().length > 0) return value.trim();
-    }
-    return "";
-  }
-  function flag(params, ...keys) {
-    return /^(?:1|true|yes)$/i.test(param(params, ...keys));
-  }
-  function finishNode(protocol, endpoint, outbound) {
-    const server = endpoint.host.trim();
-    if (server.length === 0 || /\s/.test(server)) return fail("\u7F3A\u5C11\u670D\u52A1\u5668\u5730\u5740");
-    const port = parsePortNumber(endpoint.port);
-    if (port === null) return fail(endpoint.port.length === 0 ? "\u7F3A\u5C11\u7AEF\u53E3" : `\u7AEF\u53E3\u4E0D\u5408\u6CD5\uFF1A${endpoint.port}`);
-    const name = endpoint.name.trim();
-    return ok({
-      name: name.length > 0 ? name : endpointLabel(server, port),
-      protocol,
-      server,
-      port,
-      outbound: { type: protocol, server, server_port: port, ...outbound }
-    });
-  }
-  var shadowsocksMethods = /* @__PURE__ */ new Set([
-    "2022-blake3-aes-128-gcm",
-    "2022-blake3-aes-256-gcm",
-    "2022-blake3-chacha20-poly1305",
-    "none",
-    "aes-128-gcm",
-    "aes-192-gcm",
-    "aes-256-gcm",
-    "chacha20-ietf-poly1305",
-    "xchacha20-ietf-poly1305",
-    "aes-128-ctr",
-    "aes-192-ctr",
-    "aes-256-ctr",
-    "aes-128-cfb",
-    "aes-192-cfb",
-    "aes-256-cfb",
-    "rc4-md5",
-    "chacha20-ietf",
-    "xchacha20"
-  ]);
-  var shadowsocks2022KeyLength = {
-    "2022-blake3-aes-128-gcm": 16,
-    "2022-blake3-aes-256-gcm": 32,
-    "2022-blake3-chacha20-poly1305": 32
-  };
-  function parseShadowsocks(line) {
-    const parts = splitLink(line);
-    let method;
-    let password;
-    let host = parts.host;
-    let port = parts.port;
-    if (parts.userinfo !== null) {
-      const userinfo = percentDecode(parts.userinfo);
-      const plain = userinfo.includes(":") ? userinfo : decodeBase64Text(userinfo);
-      if (plain === null || !plain.includes(":")) return fail("ss \u94FE\u63A5\u7684\u7528\u6237\u4FE1\u606F\u65E2\u4E0D\u662F base64(method:password) \u4E5F\u4E0D\u662F\u660E\u6587 method:password");
-      const colon = plain.indexOf(":");
-      method = plain.slice(0, colon);
-      password = plain.slice(colon + 1);
-    } else {
-      let body = line.slice("ss://".length);
-      const hash = body.indexOf("#");
-      if (hash >= 0) body = body.slice(0, hash);
-      const question = body.indexOf("?");
-      if (question >= 0) body = body.slice(0, question);
-      const decoded = decodeBase64Text(percentDecode(body.replace(/\/+$/, "")));
-      if (decoded === null) return fail("ss \u94FE\u63A5\u65E2\u4E0D\u662F SIP002 \u4E5F\u4E0D\u662F\u65E7\u5F0F base64 \u5199\u6CD5");
-      const at = decoded.lastIndexOf("@");
-      const colon = decoded.indexOf(":");
-      if (at < 0 || colon < 0 || colon > at) return fail("\u65E7\u5F0F ss \u94FE\u63A5\u89E3\u5F00\u540E\u4E0D\u662F method:password@host:port");
-      method = decoded.slice(0, colon);
-      password = decoded.slice(colon + 1, at);
-      const endpoint = splitHostPort2(decoded.slice(at + 1).trim());
-      host = endpoint.host;
-      port = endpoint.port;
-    }
-    method = method.trim().toLowerCase();
-    if (!shadowsocksMethods.has(method)) return fail(`sing-box \u4E0D\u652F\u6301\u7684 Shadowsocks \u52A0\u5BC6\u65B9\u5F0F\uFF1A${method || "\uFF08\u7A7A\uFF09"}`);
-    const keyLength = shadowsocks2022KeyLength[method];
-    if (keyLength !== void 0) {
-      const valid = password.split(":").every((key) => decodeBase64(key)?.length === keyLength);
-      if (!valid) return fail(`${method} \u7684\u5BC6\u7801\u5FC5\u987B\u662F ${keyLength} \u5B57\u8282\u5BC6\u94A5\u7684 base64`);
-    }
-    const outbound = { method, password };
-    const plugin = parts.params.get("plugin");
-    if (plugin !== void 0 && plugin.trim().length > 0) {
-      const resolved = shadowsocksPlugin(plugin.trim());
-      if (!resolved.ok) return resolved;
-      outbound.plugin = resolved.plugin;
-      if (resolved.options) outbound.plugin_opts = resolved.options;
-    }
-    return finishNode("shadowsocks", { host, port, name: parts.name }, outbound);
-  }
-  function shadowsocksPlugin(value) {
-    const semicolon = value.indexOf(";");
-    const name = (semicolon >= 0 ? value.slice(0, semicolon) : value).trim();
-    const options = semicolon >= 0 ? value.slice(semicolon + 1).trim() : "";
-    if (name === "obfs-local" || name === "simple-obfs") {
-      const mode = /(?:^|;)obfs=([^;]*)/.exec(options)?.[1];
-      if (mode !== void 0 && mode !== "http" && mode !== "tls") return { ok: false, reason: `obfs-local \u4E0D\u8BA4\u8BC6\u7684 obfs \u6A21\u5F0F\uFF1A${mode}` };
-      return { ok: true, plugin: "obfs-local", options };
-    }
-    if (name === "v2ray-plugin") return { ok: true, plugin: "v2ray-plugin", options };
-    return { ok: false, reason: `\u9700\u8981\u63D2\u4EF6 ${name}\uFF0Csing-box \u53EA\u5185\u7F6E obfs-local \u4E0E v2ray-plugin` };
-  }
-  var vmessSecurities = /* @__PURE__ */ new Set(["auto", "none", "zero", "aes-128-gcm", "chacha20-poly1305", "aes-128-cfb"]);
-  function parseVMess(line) {
-    const payload = line.slice("vmess://".length).split("#")[0].split("?")[0].trim();
-    const decoded = decodeBase64Text(percentDecode(payload));
-    if (decoded === null) return fail("vmess \u94FE\u63A5\u4E0D\u662F v2rayN \u7684 base64 JSON \u5199\u6CD5");
-    let json;
-    try {
-      json = JSON.parse(decoded);
-    } catch {
-      return fail("vmess \u94FE\u63A5\u89E3\u5F00\u540E\u4E0D\u662F JSON\uFF08\u53EA\u8BA4 v2rayN \u5199\u6CD5\uFF09");
-    }
-    if (!isRecord2(json)) return fail("vmess \u94FE\u63A5\u89E3\u5F00\u540E\u4E0D\u662F JSON \u5BF9\u8C61");
-    const field = (key) => {
-      const value = json[key];
-      return typeof value === "string" ? value.trim() : typeof value === "number" ? String(value) : "";
-    };
-    const uuid = field("id");
-    if (uuid.length === 0) return fail("vmess \u94FE\u63A5\u7F3A\u5C11 id");
-    const security = (field("scy") || "auto").toLowerCase();
-    if (!vmessSecurities.has(security)) return fail(`sing-box \u4E0D\u652F\u6301\u7684 VMess \u52A0\u5BC6\u65B9\u5F0F\uFF1A${security}`);
-    const alterId = Number(field("aid") || "0");
-    const outbound = { uuid, security };
-    if (Number.isInteger(alterId) && alterId > 0) outbound.alter_id = alterId;
-    const tlsMode = field("tls").toLowerCase();
-    const host = field("host");
-    const network = (field("net") || "tcp").toLowerCase();
-    const transport = buildTransport({
-      network,
-      headerType: field("type"),
-      host,
-      path: field("path"),
-      // v2rayN 把 gRPC 的 serviceName 放在 path 里。
-      serviceName: field("path"),
-      tlsEnabled: tlsMode === "tls"
-    });
-    if (!transport.ok) return transport;
-    if (transport.transport) outbound.transport = transport.transport;
-    if (tlsMode === "tls") {
-      outbound.tls = buildTLS({
-        serverName: field("sni") || hostHeader(host),
-        insecure: /^(?:1|true)$/i.test(field("allowInsecure")),
-        alpn: splitList(field("alpn")),
-        fingerprint: field("fp")
-      });
-    } else if (tlsMode.length > 0 && tlsMode !== "none") {
-      return fail(`VMess \u4E0D\u652F\u6301\u7684 tls \u53D6\u503C\uFF1A${tlsMode}`);
-    }
-    return finishNode("vmess", { host: stripBrackets(field("add")), port: field("port"), name: field("ps") }, outbound);
-  }
-  function parseVLESS(line) {
-    const parts = splitLink(line);
-    const uuid = parts.userinfo === null ? "" : percentDecode(parts.userinfo).trim();
-    if (uuid.length === 0) return fail("vless \u94FE\u63A5\u7F3A\u5C11 uuid");
-    const encryption = param(parts.params, "encryption").toLowerCase();
-    if (encryption.length > 0 && encryption !== "none") return fail(`sing-box \u4E0D\u652F\u6301 VLESS \u52A0\u5BC6\uFF1A${encryption}`);
-    const outbound = { uuid };
-    const flow = param(parts.params, "flow").toLowerCase();
-    if (flow.length > 0) {
-      if (flow === "xtls-rprx-vision" || flow === "xtls-rprx-vision-udp443") outbound.flow = "xtls-rprx-vision";
-      else return fail(`sing-box \u4E0D\u652F\u6301\u7684 VLESS flow\uFF1A${flow}`);
-    }
-    const security = streamSecurity(parts.params, "none");
-    if (!security.ok) return security;
-    if (security.tls) outbound.tls = security.tls;
-    const transport = streamTransport(parts.params, security.tls !== void 0);
-    if (!transport.ok) return transport;
-    if (transport.transport) outbound.transport = transport.transport;
-    outbound.packet_encoding = "xudp";
-    return finishNode("vless", parts, outbound);
-  }
-  function parseTrojan(line) {
-    const parts = splitLink(line);
-    const password = parts.userinfo === null ? "" : percentDecode(parts.userinfo);
-    if (password.length === 0) return fail("trojan \u94FE\u63A5\u7F3A\u5C11\u5BC6\u7801");
-    const outbound = { password };
-    const security = streamSecurity(parts.params, "tls");
-    if (!security.ok) return security;
-    if (security.tls) outbound.tls = security.tls;
-    const transport = streamTransport(parts.params, security.tls !== void 0);
-    if (!transport.ok) return transport;
-    if (transport.transport) outbound.transport = transport.transport;
-    return finishNode("trojan", parts, outbound);
-  }
-  function streamSecurity(params, fallback) {
-    const security = (param(params, "security") || fallback).toLowerCase();
-    const host = param(params, "host");
-    const serverName = param(params, "sni", "peer", "serverName");
-    const fingerprint = param(params, "fp", "fingerprint");
-    const alpn = splitList(param(params, "alpn"));
-    const insecure = flag(params, "allowInsecure", "insecure", "allow_insecure");
-    switch (security) {
-      case "none":
-        return { ok: true };
-      case "tls":
-        return { ok: true, tls: buildTLS({ serverName: serverName || hostHeader(host), insecure, alpn, fingerprint }) };
-      case "reality": {
-        const publicKey = param(params, "pbk", "publicKey", "public-key");
-        const shortId = param(params, "sid", "shortId", "short-id");
-        if (!isRealityPublicKey(publicKey)) return { ok: false, reason: publicKey ? "Reality \u516C\u94A5\uFF08pbk\uFF09\u4E0D\u662F 32 \u5B57\u8282\u7684 base64url" : "Reality \u8282\u70B9\u7F3A\u5C11\u516C\u94A5\uFF08pbk\uFF09" };
-        if (!/^(?:[0-9a-fA-F]{2}){0,8}$/.test(shortId)) return { ok: false, reason: `Reality short id\uFF08sid\uFF09\u4E0D\u662F 0\u201316 \u4F4D\u7684\u5076\u6570\u4F4D\u5341\u516D\u8FDB\u5236\uFF1A${shortId}` };
-        return {
-          ok: true,
-          tls: buildTLS({ serverName, insecure: false, alpn, fingerprint: fingerprint || "chrome", reality: { publicKey, shortId } })
-        };
-      }
-      default:
-        return { ok: false, reason: `sing-box \u4E0D\u652F\u6301\u7684 security\uFF1A${security}` };
-    }
-  }
-  function streamTransport(params, tlsEnabled) {
-    return buildTransport({
-      network: (param(params, "type", "network", "net") || "tcp").toLowerCase(),
-      headerType: param(params, "headerType"),
-      host: param(params, "host"),
-      path: param(params, "path"),
-      serviceName: param(params, "serviceName", "service_name"),
-      tlsEnabled
-    });
-  }
-  function buildTransport(input) {
-    const hosts = splitList(input.host);
-    switch (input.network) {
-      case "tcp":
-      case "raw":
-      case "":
-        if (input.headerType.toLowerCase() !== "http") return { ok: true };
-        if (input.tlsEnabled) return { ok: false, reason: "TCP + HTTP \u4F2A\u88C5 + TLS \u7684\u7EC4\u5408 sing-box \u65E0\u6CD5\u5BF9\u5E94" };
-        return { ok: true, transport: compact({ type: "http", method: "GET", host: hosts.length ? hosts : void 0, path: firstPath(input.path) }) };
-      case "ws":
-      case "websocket":
-        return { ok: true, transport: webSocketTransport(input.path, hosts[0] ?? "") };
-      case "grpc":
-      case "gun":
-        return { ok: true, transport: compact({ type: "grpc", service_name: input.serviceName || void 0 }) };
-      case "http":
-      case "h2":
-        return { ok: true, transport: compact({ type: "http", host: hosts.length ? hosts : void 0, path: input.path || void 0 }) };
-      case "httpupgrade":
-        return { ok: true, transport: compact({ type: "httpupgrade", host: hosts[0], path: input.path || void 0 }) };
-      case "quic":
-        if (!input.tlsEnabled) return { ok: false, reason: "QUIC \u4F20\u8F93\u5FC5\u987B\u914D TLS" };
-        return { ok: true, transport: { type: "quic" } };
-      default:
-        return { ok: false, reason: `sing-box \u4E0D\u652F\u6301 ${input.network} \u4F20\u8F93` };
-    }
-  }
-  var earlyDataHeader = ["Sec-Web", "Socket-Protocol"].join("");
-  function webSocketTransport(path, host) {
-    const transport = { type: "ws" };
-    let cleanPath = path;
-    const question = path.indexOf("?");
-    if (question >= 0) {
-      const kept = [];
-      let earlyData = 0;
-      for (const pair of path.slice(question + 1).split("&")) {
-        const match = /^ed=(\d+)$/.exec(pair);
-        if (match) earlyData = Number(match[1]);
-        else if (pair.length > 0) kept.push(pair);
-      }
-      cleanPath = path.slice(0, question) + (kept.length ? `?${kept.join("&")}` : "");
-      if (earlyData > 0) {
-        transport.max_early_data = earlyData;
-        transport.early_data_header_name = earlyDataHeader;
-      }
-    }
-    if (cleanPath) transport.path = cleanPath;
-    if (host) transport.headers = { Host: host };
-    return transport;
-  }
-  var hysteria2Obfs = /* @__PURE__ */ new Set(["salamander", "gecko"]);
-  function parseHysteria2(line) {
-    const parts = splitLink(line);
-    const password = parts.userinfo === null ? "" : percentDecode(parts.userinfo);
-    const outbound = {};
-    if (password.length > 0) outbound.password = password;
-    const obfs = param(parts.params, "obfs").toLowerCase();
-    if (obfs.length > 0 && obfs !== "none") {
-      if (!hysteria2Obfs.has(obfs)) return fail(`sing-box \u4E0D\u652F\u6301\u7684 Hysteria2 \u6DF7\u6DC6\uFF1A${obfs}`);
-      outbound.obfs = { type: obfs, password: param(parts.params, "obfs-password", "obfsPassword", "obfs_password") };
-    }
-    outbound.tls = buildTLS({
-      serverName: param(parts.params, "sni", "peer"),
-      insecure: flag(parts.params, "insecure", "allowInsecure", "allow_insecure"),
-      alpn: splitList(param(parts.params, "alpn")),
-      fingerprint: ""
-    });
-    const ports = parsePortList([parts.port, param(parts.params, "mport")].filter((text) => text.length > 0).join(","));
-    if (ports === null) return fail(`\u7AEF\u53E3\u4E0D\u5408\u6CD5\uFF1A${parts.port}`);
-    const first = ports.length > 0 ? ports[0][0] : 443;
-    const hopping = ports.length > 1 || ports.length === 1 && ports[0][0] !== ports[0][1];
-    if (hopping) outbound.server_ports = ports.map(([start, end]) => `${start}:${end}`);
-    return finishNode("hysteria2", { host: parts.host, port: String(first), name: parts.name }, outbound);
-  }
-  var tuicCongestionControls = /* @__PURE__ */ new Set(["cubic", "new_reno", "bbr"]);
-  function parseTUIC(line) {
-    const parts = splitLink(line);
-    const userinfo = parts.userinfo === null ? "" : percentDecode(parts.userinfo);
-    const colon = userinfo.indexOf(":");
-    if (colon < 0) return fail("tuic \u94FE\u63A5\u7F3A\u5C11 uuid:password\uFF08sing-box \u53EA\u652F\u6301 TUIC v5\uFF09");
-    const uuid = userinfo.slice(0, colon).trim();
-    const password = userinfo.slice(colon + 1);
-    if (!isUUID(uuid)) return fail(`TUIC \u7684 uuid \u4E0D\u662F\u5408\u6CD5\u7684 UUID\uFF1A${uuid}`);
-    const outbound = { uuid, password };
-    const congestion = param(parts.params, "congestion_control", "congestion-control", "congestion").toLowerCase();
-    if (congestion.length > 0) {
-      if (!tuicCongestionControls.has(congestion)) return fail(`sing-box \u4E0D\u652F\u6301\u7684 TUIC \u62E5\u585E\u63A7\u5236\uFF1A${congestion}`);
-      outbound.congestion_control = congestion;
-    }
-    const relay = param(parts.params, "udp_relay_mode", "udp-relay-mode").toLowerCase();
-    if (relay === "native" || relay === "quic") outbound.udp_relay_mode = relay;
-    const alpn = splitList(param(parts.params, "alpn"));
-    const tls = buildTLS({
-      serverName: param(parts.params, "sni", "peer"),
-      insecure: flag(parts.params, "allow_insecure", "allowInsecure", "insecure"),
-      alpn: alpn.length > 0 ? alpn : ["h3"],
-      fingerprint: ""
-    });
-    if (flag(parts.params, "disable_sni", "disable-sni")) tls.disable_sni = true;
-    outbound.tls = tls;
-    return finishNode("tuic", parts, outbound);
-  }
-  function parseAnyTLS(line) {
-    const parts = splitLink(line);
-    const password = parts.userinfo === null ? "" : percentDecode(parts.userinfo);
-    if (password.length === 0) return fail("anytls \u94FE\u63A5\u7F3A\u5C11\u5BC6\u7801");
-    const network = (param(parts.params, "type", "network") || "tcp").toLowerCase();
-    if (network !== "tcp" && network !== "raw") return fail(`AnyTLS \u6CA1\u6709\u4F20\u8F93\u5C42\u9009\u9879\uFF08type=${network}\uFF09`);
-    const security = streamSecurity(parts.params, "tls");
-    if (!security.ok) return security;
-    if (!security.tls) return fail("AnyTLS \u5FC5\u987B\u8D70 TLS\uFF08security=none \u4E0D\u8BA4\uFF09");
-    return finishNode("anytls", { host: parts.host, port: parts.port || "443", name: parts.name }, { password, tls: security.tls });
-  }
-  var utlsFingerprints = /* @__PURE__ */ new Set(["chrome", "firefox", "edge", "safari", "360", "qq", "ios", "android", "random", "randomized"]);
-  function buildTLS(input) {
-    const tls = { enabled: true };
-    if (input.serverName) tls.server_name = input.serverName;
-    if (input.insecure) tls.insecure = true;
-    if (input.alpn.length > 0) tls.alpn = input.alpn;
-    if (input.fingerprint) {
-      const fingerprint = input.fingerprint.toLowerCase();
-      tls.utls = { enabled: true, fingerprint: utlsFingerprints.has(fingerprint) ? fingerprint : "chrome" };
-    }
-    if (input.reality) tls.reality = { enabled: true, public_key: input.reality.publicKey, short_id: input.reality.shortId };
-    return tls;
-  }
-  function hostHeader(host) {
-    const first = splitList(host)[0] ?? "";
-    return isIPAddress2(first) ? "" : first;
-  }
-  function splitList(text) {
-    return text.split(",").map((item) => item.trim()).filter((item) => item.length > 0);
-  }
-  function firstPath(path) {
-    return splitList(path)[0];
-  }
-  function compact(object) {
-    for (const key of Object.keys(object)) if (object[key] === void 0) delete object[key];
-    return object;
-  }
-  function parsePortNumber(text) {
-    if (!/^\d{1,5}$/.test(text.trim())) return null;
-    const port = Number(text.trim());
-    return isValidPort(port) ? port : null;
-  }
-  function isValidPort(port) {
-    return Number.isInteger(port) && port >= 1 && port <= 65535;
-  }
-  function parsePortList(text) {
-    const ranges = [];
-    for (const item of splitList(text)) {
-      const bounds = item.split(/[-:]/);
-      if (bounds.length > 2) return null;
-      const start = parsePortNumber(bounds[0]);
-      const end = bounds.length === 2 ? parsePortNumber(bounds[1]) : start;
-      if (start === null || end === null || end < start) return null;
-      ranges.push([start, end]);
-    }
-    return ranges;
-  }
-  function isUUID(text) {
-    return /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(text);
-  }
-  function isRealityPublicKey(text) {
-    return /^[A-Za-z0-9_-]{43}$/.test(text) && decodeBase64(text)?.length === 32;
-  }
-  function isIPAddress2(text) {
-    return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(text) || text.includes(":");
-  }
-  function stripBrackets(text) {
-    return text.startsWith("[") && text.endsWith("]") ? text.slice(1, -1) : text;
-  }
-  function isProxyProtocol(type) {
-    return proxyProtocols.includes(type);
-  }
-  function isRecord2(value) {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-  }
-  function safeStringify(value) {
-    try {
-      return JSON.stringify(value) ?? String(value);
-    } catch {
-      return String(value);
-    }
-  }
-  function errorMessage(error) {
-    return error instanceof Error ? error.message : String(error);
-  }
-  function ok(node) {
-    return { ok: true, node };
-  }
-  function fail(reason) {
-    return { ok: false, reason };
-  }
-  var base64Values = (() => {
-    const table = new Int8Array(128).fill(-1);
-    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for (let index = 0; index < alphabet.length; index += 1) table[alphabet.charCodeAt(index)] = index;
-    table["-".charCodeAt(0)] = 62;
-    table["_".charCodeAt(0)] = 63;
-    return table;
-  })();
-  function decodeBase64(text) {
-    const clean = text.replace(/\s+/g, "").replace(/={1,2}$/, "");
-    if (clean.length === 0 || clean.length % 4 === 1) return null;
-    const bytes = new Uint8Array(Math.floor(clean.length * 6 / 8));
-    let buffer = 0;
-    let bits = 0;
-    let index = 0;
-    for (let position = 0; position < clean.length; position += 1) {
-      const code = clean.charCodeAt(position);
-      const value = code < 128 ? base64Values[code] : -1;
-      if (value < 0) return null;
-      buffer = buffer << 6 | value;
-      bits += 6;
-      if (bits >= 8) {
-        bits -= 8;
-        bytes[index] = buffer >> bits & 255;
-        index += 1;
-        buffer &= (1 << bits) - 1;
-      }
-    }
-    return bytes;
-  }
-  function decodeUtf8(bytes) {
-    const units2 = [];
-    let output = "";
-    for (let index = 0; index < bytes.length; ) {
-      const lead = bytes[index];
-      let codePoint;
-      let length;
-      if (lead < 128) {
-        codePoint = lead;
-        length = 1;
-      } else if (lead >= 194 && lead <= 223) {
-        codePoint = lead & 31;
-        length = 2;
-      } else if (lead >= 224 && lead <= 239) {
-        codePoint = lead & 15;
-        length = 3;
-      } else if (lead >= 240 && lead <= 244) {
-        codePoint = lead & 7;
-        length = 4;
-      } else {
-        return null;
-      }
-      if (index + length > bytes.length) return null;
-      for (let offset = 1; offset < length; offset += 1) {
-        const next = bytes[index + offset];
-        if ((next & 192) !== 128) return null;
-        codePoint = codePoint << 6 | next & 63;
-      }
-      const minimum = length === 3 ? 2048 : length === 4 ? 65536 : 0;
-      if (codePoint < minimum || codePoint > 1114111 || codePoint >= 55296 && codePoint <= 57343) return null;
-      if (codePoint >= 65536) {
-        const offset = codePoint - 65536;
-        units2.push(55296 + (offset >> 10), 56320 + (offset & 1023));
-      } else {
-        units2.push(codePoint);
-      }
-      index += length;
-      if (units2.length >= 8192) {
-        output += String.fromCharCode.apply(null, units2);
-        units2.length = 0;
-      }
-    }
-    return output + String.fromCharCode.apply(null, units2);
-  }
-  function decodeBase64Text(text) {
-    const bytes = decodeBase64(text);
-    if (bytes === null) return null;
-    const decoded = decodeUtf8(bytes);
-    if (decoded === null || /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(decoded)) return null;
-    return decoded;
-  }
-  function percentDecode(text) {
-    if (!text.includes("%")) return text;
-    return text.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
-      const bytes = new Uint8Array(run.length / 3);
-      for (let index = 0; index < bytes.length; index += 1) bytes[index] = parseInt(run.slice(index * 3 + 1, index * 3 + 3), 16);
-      return decodeUtf8(bytes) ?? run;
-    });
-  }
-
   // extensions/proxy/src/core.ts
   var INSTALL_SCRIPT_ID = "install";
   var SUBSCRIPTION_USER_AGENT = "sing-box 1.14.4 (Jarvis)";
@@ -3621,9 +4384,15 @@
     "notifications.post",
     "clipboard.write",
     "browser.activeTab",
-    "files.pick"
+    "files.pick",
+    "network.intercept"
   ];
   var tunnelCapability = "network.tunnel";
+  var interceptCapability = "network.intercept";
+  var maximumInterceptRetries = 5;
+  function routingDigest(routing) {
+    return routing ? digest(JSON.stringify(routing)) : void 0;
+  }
   function errorMessage2(error) {
     if (typeof error === "object" && error !== null && "message" in error && typeof error.message === "string") {
       return error.message;
@@ -3631,8 +4400,8 @@
     return String(error);
   }
   function errorLines(error) {
-    const detail = typeof error === "object" && error !== null && "detail" in error ? error.detail : void 0;
-    const text = typeof detail === "string" && detail.trim().length > 0 ? detail : errorMessage2(error);
+    const detail2 = typeof error === "object" && error !== null && "detail" in error ? error.detail : void 0;
+    const text = typeof detail2 === "string" && detail2.trim().length > 0 ? detail2 : errorMessage2(error);
     return text.split(/\r?\n/).filter((line) => line.trim().length > 0);
   }
   async function read(key) {
@@ -3684,12 +4453,16 @@
      * @returns 完整、合法的一份。
      */
     async preferences(raw) {
-      if (raw) return normalizePreferences(raw);
-      try {
-        return normalizePreferences(await jarvis.preferences.all());
-      } catch {
-        return normalizePreferences({});
+      let preferences;
+      if (raw) preferences = normalizePreferences(raw);
+      else {
+        try {
+          preferences = normalizePreferences(await jarvis.preferences.all());
+        } catch {
+          preferences = normalizePreferences({});
+        }
       }
+      return { ...preferences, mitm: await read(storageKeys.mitmEnabled) === true };
     }
     /**
      * 一项 `urlList` 偏好此刻的地址（进钥匙串的只能单独读，交回数组；不进的可能是数组或 JSON 串）。
@@ -3715,7 +4488,7 @@
     subscriptionURLs() {
       return this.urlList("subscriptions");
     }
-    /** 偏好「规则集地址」里的地址：导入的配置里 `RULE-SET` 的地址，用户亲手贴进来的才去拉（宿主只放行这些主机）。 */
+    /** 偏好「规则集与脚本地址」里的地址：导入的配置里 `RULE-SET` 的地址，用户亲手贴进来的才去拉（宿主只放行这些主机）。 */
     ruleSetURLs() {
       return this.urlList("ruleSets");
     }
@@ -3773,8 +4546,117 @@
         const chunk = await read(surgeRuleChunkKey(index));
         if (Array.isArray(chunk)) rules.push(...chunk);
       }
-      const { ruleChunks: _chunks, ...rest } = stored;
-      return { ...rest, rules };
+      const rewrite = stored.rewrite ? { mitm: stored.rewrite.mitm, scripts: stored.rewrite.scripts, entries: await this.chunks(surgeRewriteChunkKey, stored.rewrite.chunks) } : stored.rewrite;
+      const { ruleChunks: _chunks, rewrite: _rewrite, ...rest } = stored;
+      return { ...rest, rules, ...rewrite !== void 0 ? { rewrite } : {} };
+    }
+    /** 读 `count` 块数组拼起来。 */
+    async chunks(key, count) {
+      const items = [];
+      for (let index = 0; index < count; index += 1) {
+        const chunk = await read(key(index));
+        if (Array.isArray(chunk)) items.push(...chunk);
+      }
+      return items;
+    }
+    // MARK: MITM 与改写的存储（M-16）
+    /** 导入的改写；没导入为 `null`，导入早于这一版为 `undefined`。 */
+    async importedRewrite(stored) {
+      const surge = stored === void 0 ? await this.storedSurge() : stored;
+      if (!surge) return null;
+      if (!surge.rewrite) return surge.rewrite;
+      return { mitm: surge.rewrite.mitm, scripts: surge.rewrite.scripts, entries: await this.chunks(surgeRewriteChunkKey, surge.rewrite.chunks) };
+    }
+    /** 手动加的域名与条目。 */
+    async manualRewrite() {
+      const record = await read(storageKeys.rewriteManual);
+      if (!record || !Array.isArray(record.hosts)) return { hosts: [], entries: [] };
+      return { hosts: record.hosts.filter((host) => typeof host === "string"), entries: await this.chunks(manualRewriteChunkKey, record.chunks ?? 0) };
+    }
+    /** 写手动的那一份（条目切块，多出来的旧块删掉）。 */
+    async writeManualRewrite(hosts, entries) {
+      const previous = await read(storageKeys.rewriteManual);
+      const blocks = chunkItems(entries);
+      for (let index = 0; index < blocks.length; index += 1) await write(manualRewriteChunkKey(index), blocks[index]);
+      for (let stale = blocks.length; stale < (previous?.chunks ?? 0); stale += 1) await remove(manualRewriteChunkKey(stale));
+      await write(storageKeys.rewriteManual, { hosts, chunks: blocks.length });
+    }
+    /** 用户的停用 / 删除、宿主拒收过的。 */
+    async rewriteState() {
+      return normalizeRewriteState(await read(storageKeys.rewriteState));
+    }
+    /** 脚本的下载记录。 */
+    async scriptRecords() {
+      const value = await read(storageKeys.scripts);
+      return value && typeof value === "object" ? value : {};
+    }
+    /**
+     * 偏好「规则集与脚本地址」里的地址：用户亲手贴进来的脚本才下载、才跑（M-8）。与规则集共用这一项：偏好已经用满 16 项，
+     * 而两者是同一个意思——「这份配置里的这个地址，我同意 Jarvis 去拉」。
+     */
+    scriptURLs() {
+      return this.urlList("ruleSets");
+    }
+    /** 一个脚本的源码；没下载到为 `undefined`。 */
+    async scriptSource(record) {
+      if (!record || record.chunks === 0) return void 0;
+      let text = "";
+      for (let index = 0; index < record.chunks; index += 1) {
+        const chunk = await read(scriptChunkKey(record.id, index));
+        if (typeof chunk !== "string") return void 0;
+        text += chunk;
+      }
+      return text;
+    }
+    /**
+     * 拼规则表要的东西（手动的在前）。
+     * @param preferences 偏好。
+     * @param withSources 读不读脚本源码（页面只要「下载到没有」，不必把几十 KB 读出来）。
+     */
+    async interceptInputs(preferences, withSources) {
+      const [imported, manual, state, records] = await Promise.all([
+        preferences.useSurgeRules ? this.importedRewrite() : Promise.resolve(null),
+        this.manualRewrite(),
+        this.rewriteState(),
+        this.scriptRecords()
+      ]);
+      const entries = [...manual.entries, ...imported?.entries ?? []];
+      const scriptSources = {};
+      for (const entry of entries) {
+        const id = entry.script?.id;
+        if (!id || scriptSources[id] !== void 0 || !isEntryEnabled(entry, state)) continue;
+        const record = records[id];
+        if (withSources) {
+          const source = await this.scriptSource(record);
+          if (source !== void 0 && source.length > 0) scriptSources[id] = source;
+        } else if (record && record.chunks > 0 && record.bytes > 0) {
+          scriptSources[id] = record.bytes > maximumScriptBytes ? "x".repeat(maximumScriptBytes + 1) : "x";
+        }
+      }
+      return { upstreamPort: preferences.interceptPort, mitm: imported?.mitm ?? null, manualHosts: manual.hosts, entries, state, scriptSources, imported, records };
+    }
+    /**
+     * 「改写」页的那一份（不读脚本源码）。
+     * @param preferences 偏好。
+     */
+    async rewriteView(preferences) {
+      const inputs = await this.interceptInputs(preferences, false);
+      const { config, omitted } = buildInterceptConfig(inputs);
+      const scripts = /* @__PURE__ */ new Map();
+      for (const entry of inputs.entries) if (entry.script && !scripts.has(entry.script.id)) scripts.set(entry.script.id, entry.script);
+      return {
+        mitm: inputs.mitm,
+        manualHosts: [...inputs.manualHosts],
+        hosts: config.hosts,
+        entries: [...inputs.entries],
+        state: inputs.state,
+        scripts: [...scripts.values()],
+        scriptRecords: inputs.records,
+        scriptURLs: await this.scriptURLs(),
+        omitted,
+        ruleCount: config.rules.length,
+        legacyImport: inputs.imported === void 0 && await this.storedSurge() !== null
+      };
     }
     /** 外部规则集的记录。 */
     async ruleSetRecords() {
@@ -3833,7 +4715,7 @@
       const granted = context.granted ?? await this.granted();
       const preferences = await this.preferences(context.preferences);
       const records = await this.records();
-      const [nodes, selection, latency, control, failure, subscriptionCount, pageRules, storedSurge, ruleSetRecords, ruleSetURLs, rules] = await Promise.all([
+      const [nodes, selection, latency, control, failure, subscriptionCount, pageRules, storedSurge, ruleSetRecords, ruleSetURLs, rules, rewrite, interceptFailure] = await Promise.all([
         this.nodes(records),
         this.selection(),
         this.latency(),
@@ -3844,7 +4726,9 @@
         this.storedSurge(),
         this.ruleSetRecords(),
         this.ruleSetURLs(),
-        this.ruleInputs(preferences)
+        this.ruleInputs(preferences),
+        this.rewriteView(preferences),
+        read(storageKeys.interceptFailure)
       ]);
       let daemon = null;
       let tunnel = null;
@@ -3870,6 +4754,23 @@
           proxy = null;
         }
       }
+      let intercept = null;
+      if (granted.includes(interceptCapability)) {
+        try {
+          intercept = await jarvis.intercept.status();
+        } catch {
+          intercept = null;
+        }
+      }
+      const wantsIntercept = granted.includes(interceptCapability) && preferences.mitm;
+      const interceptRouting = wantsIntercept && intercept?.running && intercept.port !== void 0 ? {
+        port: intercept.port,
+        returnPort: preferences.interceptPort,
+        mitm: intercept.ca.state === "trusted" ? mitmFilter(rewrite.hosts) : [],
+        quicBlock: rewrite.mitm?.quicBlock ?? true,
+        plainHTTP: rewrite.ruleCount > 0
+      } : null;
+      const interceptDigest = wantsIntercept ? routingDigest(interceptRouting) ?? "stopped" : void 0;
       const members = /* @__PURE__ */ new Set([URLTEST_TAG, ...nodes.map((node) => node.name)]);
       const effective = members.has(selection.node) ? selection : { ...selection, node: URLTEST_TAG };
       const failed = failure && typeof failure.message === "string" ? failure : null;
@@ -3902,7 +4803,12 @@
         ruleSetRecords,
         ruleSetURLs,
         groups: preferences.useSurgeRules ? this.groupViews(storedSurge, nodes, selection) : [],
-        rulesDigest: rules.digest
+        rulesDigest: rules.digest,
+        intercept,
+        interceptFailure: interceptFailure && typeof interceptFailure.message === "string" ? interceptFailure : null,
+        rewrite,
+        interceptRouting,
+        interceptDigest
       };
     }
     /**
@@ -3993,6 +4899,7 @@
         let chinaRules = preferences.chinaRules;
         let fallback = false;
         const rules = await this.ruleInputs(preferences);
+        rules.intercept = await this.ensureIntercept(granted, preferences);
         try {
           await this.startKernelReleasingOwnPorts(kernel, nodes, preferences, selection, secret, chinaRules, rules);
         } catch (error) {
@@ -4008,6 +4915,10 @@
         const parts = [kernel === "tunnel" ? "\u589E\u5F3A\u6A21\u5F0F\u5DF2\u5F00\u542F \xB7 \u6574\u673A\u7F51\u7EDC\u7ECF\u8FC7 sing-box" : `\u4EE3\u7406\u5DF2\u5F00\u542F \xB7 127.0.0.1:${preferences.mixedPort}`];
         if (fallback) parts.push("\u4E2D\u56FD\u5927\u9646\u89C4\u5219\u96C6\u4E0B\u8F7D\u5931\u8D25\uFF0C\u8FD9\u6B21\u4E0D\u5206\u6D41");
         if (proxy) parts.push(proxy);
+        if (preferences.mitm && granted.includes(interceptCapability) && !rules.intercept) {
+          const failure = await read(storageKeys.interceptFailure);
+          parts.push(`\u62E6\u622A\u5668\u6CA1\u80FD\u8D77\u6765\uFF1A${failure?.message ?? "\u539F\u56E0\u4E0D\u660E"}\uFF1B\u8FD9\u4E00\u6B21\u6CA1\u6709 MITM \u4E0E\u6539\u5199`);
+        }
         return { ok: true, message: parts.join("\uFF1B") };
       } catch (error) {
         if (error.blocked) {
@@ -4019,6 +4930,7 @@
           await remove(storageKeys.control);
           return { ok: false, message: `${errorMessage2(error)}\uFF1A\u589E\u5F3A\u6A21\u5F0F\u8981\u88C5\u4E00\u6B21\u7F51\u7EDC\u52A9\u624B\uFF0C\u518D\u70B9\u4E00\u6B21\u6253\u5F00\u3001\u8F93\u5165\u7BA1\u7406\u5458\u5BC6\u7801\u5373\u53EF` };
         }
+        await this.stopIntercept(granted);
         const lines = errorLines(error);
         const { message, hint } = describeFailure(lines, preferences);
         const failure = { at: Date.now(), message, lines: lines.slice(-20), hint };
@@ -4055,7 +4967,8 @@
         pageRules: rules.pageRules,
         surge: rules.surge,
         ruleSets: rules.ruleSets,
-        groupSelection: selection.groups
+        groupSelection: selection.groups,
+        intercept: rules.intercept ?? null
       };
       return buildConfig(options);
     }
@@ -4108,6 +5021,7 @@
         testURL: preferences.testURL,
         nodesDigest: nodesDigest(nodes),
         rulesDigest: rules.digest,
+        ...rules.intercept ? { interceptDigest: routingDigest(rules.intercept), interceptPort: rules.intercept.port } : {},
         startedAt: Date.now(),
         starting: true
       };
@@ -4213,6 +5127,7 @@
             jarvis.log.warn("\u589E\u5F3A\u6A21\u5F0F\u6CA1\u80FD\u505C\u4E0B", errorMessage2(error));
           }
         }
+        await this.stopIntercept(granted);
         await remove(storageKeys.failure);
         await remove(storageKeys.control);
         return { ok: true, message: "\u4EE3\u7406\u5DF2\u5173\u95ED" };
@@ -4250,6 +5165,7 @@
         const nodes = await this.nodes();
         if (nodes.length === 0) return { ok: false, message: "\u6CA1\u6709\u8282\u70B9\uFF1A\u5148\u66F4\u65B0\u8BA2\u9605" };
         const rules = await this.ruleInputs(preferences);
+        rules.intercept = await this.ensureIntercept(await this.granted(), preferences);
         const chinaRules = preferences.chinaRules;
         const config = JSON.stringify(this.config(kernel, nodes, preferences, selection, control.secret, chinaRules, rules, { mixedPort: control.mixedPort, controlPort: control.controlPort }));
         if (kernel === "tunnel") await jarvis.tunnel.reload(config);
@@ -4261,7 +5177,9 @@
           ruleSetFallback: false,
           testURL: preferences.testURL,
           nodesDigest: nodesDigest(nodes),
-          rulesDigest: rules.digest
+          rulesDigest: rules.digest,
+          interceptDigest: routingDigest(rules.intercept),
+          interceptPort: rules.intercept?.port
         });
         await this.waitReady(kernel);
         await this.applySelection(selection, nodes);
@@ -4499,7 +5417,8 @@
         pageRules: rules.pageRules,
         surge: rules.surge,
         ruleSets: rules.ruleSets,
-        groupSelection: snapshot.selection.groups
+        groupSelection: snapshot.selection.groups,
+        intercept: snapshot.interceptRouting
       });
     }
     /**
@@ -4554,7 +5473,7 @@
     }
     // MARK: 导入 Surge 配置与外部规则集
     /**
-     * 导入一份 Surge 配置：转换、存下（规则切块），开着就重新载入；再把「规则集地址」里已经填了的那几个拉一遍。
+     * 导入一份 Surge 配置：转换、存下（规则切块），开着就重新载入；再把「规则集与脚本地址」里已经填了的那几个拉一遍。
      * @param text 文件正文。
      * @param name 文件名。
      * @returns 结果。
@@ -4570,8 +5489,19 @@
       const blocks = chunkItems(imported.rules);
       for (let index = 0; index < blocks.length; index += 1) await write(surgeRuleChunkKey(index), blocks[index]);
       for (let stale = blocks.length; stale < (previous?.ruleChunks ?? 0); stale += 1) await remove(surgeRuleChunkKey(stale));
-      const { rules: _rules, ...rest } = imported;
-      await write(storageKeys.surge, { ...rest, ruleChunks: blocks.length });
+      const { rules: _rules, rewrite, ...rest } = imported;
+      let storedRewrite = rewrite === void 0 ? void 0 : null;
+      let rewriteBlockCount = 0;
+      if (rewrite) {
+        const rewriteBlocks = chunkItems(rewrite.entries);
+        rewriteBlockCount = rewriteBlocks.length;
+        for (let index = 0; index < rewriteBlocks.length; index += 1) await write(surgeRewriteChunkKey(index), rewriteBlocks[index]);
+        storedRewrite = { mitm: rewrite.mitm, scripts: rewrite.scripts, chunks: rewriteBlocks.length };
+      }
+      for (let stale = rewriteBlockCount; stale < (previous?.rewrite?.chunks ?? 0); stale += 1) await remove(surgeRewriteChunkKey(stale));
+      await write(storageKeys.surge, { ...rest, ruleChunks: blocks.length, ...storedRewrite !== void 0 ? { rewrite: storedRewrite } : {} });
+      const state = await this.rewriteState();
+      await write(storageKeys.rewriteState, { ...state, removedHosts: [], broken: {} });
       const records = await this.ruleSetRecords();
       const keep = new Set(imported.ruleSets.map((ref) => ref.tag));
       const kept = {};
@@ -4587,7 +5517,14 @@
       const granted = await this.granted();
       if (pending > 0) {
         const fetched = granted.includes("network.https") ? await this.updateRuleSets({ reload: false }) : null;
-        parts.push(fetched?.message || `${pending} \u4E2A\u5916\u90E8\u89C4\u5219\u96C6\u8981\u8054\u7F51\u62C9\uFF1A\u628A\u5730\u5740\u8D34\u8FDB \u8BBE\u7F6E \u203A\u300C\u89C4\u5219\u96C6\u5730\u5740\u300D`);
+        parts.push(fetched?.message || `${pending} \u4E2A\u5916\u90E8\u89C4\u5219\u96C6\u8981\u8054\u7F51\u62C9\uFF1A\u628A\u5730\u5740\u8D34\u8FDB \u8BBE\u7F6E \u203A\u300C\u89C4\u5219\u96C6\u4E0E\u811A\u672C\u5730\u5740\u300D`);
+      }
+      if (rewrite) {
+        parts.push(`MITM ${rewrite.mitm?.hostnames.length ?? 0} \u4E2A\u57DF\u540D\u3001\u6539\u5199 ${rewrite.entries.length} \u6761\uFF08\u89C1\u300C\u6539\u5199\u300D\u9875\uFF09`);
+        if (rewrite.scripts.length > 0) {
+          const fetched = granted.includes("network.https") ? await this.updateScripts({ apply: false }) : null;
+          parts.push(fetched?.message || `${rewrite.scripts.length} \u4E2A\u811A\u672C\u8981\u4E0B\u8F7D\uFF1A\u628A\u5730\u5740\u8D34\u8FDB \u8BBE\u7F6E \u203A\u300C\u89C4\u5219\u96C6\u4E0E\u811A\u672C\u5730\u5740\u300D`);
+        }
       }
       const reloaded = await this.reload();
       if (!reloaded.ok) parts.push(reloaded.message);
@@ -4598,13 +5535,340 @@
       const stored = await this.storedSurge();
       for (let index = 0; index < (stored?.ruleChunks ?? 0); index += 1) await remove(surgeRuleChunkKey(index));
       for (const record of await this.ruleSetRecords()) for (let index = 0; index < record.chunks; index += 1) await remove(ruleSetChunkKey(record.tag, index));
+      for (let index = 0; index < (stored?.rewrite?.chunks ?? 0); index += 1) await remove(surgeRewriteChunkKey(index));
       await remove(storageKeys.surge);
       await remove(storageKeys.ruleSets);
       const reloaded = await this.reload();
       return reloaded.ok ? { ok: true, message: "\u64A4\u6389\u4E86\u5BFC\u5165\u7684 Surge \u914D\u7F6E\uFF0C\u56DE\u5230\u5185\u7F6E\u89C4\u5219" } : reloaded;
     }
+    // MARK: MITM 与改写（jarvis-mac `specs/20261129-232136-proxy-mitm-rewrite-scripts` M-14、M-16）
     /**
-     * 拉一遍导入配置里的外部规则集——只拉用户贴进「规则集地址」的那些（宿主只放行用户亲手填的主机）。每个各自成败：没拉到的留着上一次的内容。
+     * 按偏好起（或更新）宿主的拦截器，交回这一份 sing-box 配置要的路由。没授权、偏好关着时停掉它、交回 `null`。
+     *
+     * 宿主拒收某一项（`invalid.argument`，`detail` 带 JSON Pointer）时把那一项记为「拒收」、去掉再交，至多 {@link maximumInterceptRetries} 次——
+     * 一条宿主编不出来的正则不该让其余几百条一起失效。其余失败记下原因、交回 `null`：代理照常开，只是这一次没有改写。
+     * @param granted 授权。
+     * @param preferences 偏好。
+     * @returns 路由；没开或起不来为 `null`。
+     */
+    async ensureIntercept(granted, preferences) {
+      if (!granted.includes(interceptCapability) || !preferences.mitm) {
+        await this.stopIntercept(granted);
+        return null;
+      }
+      const inputs = await this.interceptInputs(preferences, true);
+      let state = inputs.state;
+      for (let attempt = 0; attempt <= maximumInterceptRetries; attempt += 1) {
+        const { config } = buildInterceptConfig({ ...inputs, state });
+        try {
+          const status = await jarvis.intercept.start(config);
+          if (!status.running || status.port === void 0) throw { message: status.error ?? "\u62E6\u622A\u5668\u6CA1\u6709\u8D77\u6765" };
+          await remove(storageKeys.interceptFailure);
+          return {
+            port: status.port,
+            returnPort: preferences.interceptPort,
+            // 本机 CA 还没被信任时不把 HTTPS 交过去（M-2 / A-4）：交过去只会让名单里的每个网站报证书错误。
+            mitm: status.ca.state === "trusted" ? mitmFilter(config.hosts) : [],
+            quicBlock: inputs.mitm?.quicBlock ?? true,
+            plainHTTP: config.rules.length > 0
+          };
+        } catch (error) {
+          const shape = error;
+          const target = shape.code === "invalid.argument" ? rejectedTarget(shape.detail, config) : null;
+          if (target && state.broken[target.key] === void 0 && attempt < maximumInterceptRetries) {
+            state = { ...state, broken: { ...state.broken, [target.key]: target.reason } };
+            await write(storageKeys.rewriteState, state);
+            jarvis.log.warn(`\u62E6\u622A\u5668\u62D2\u6536\u4E86\u4E00\u9879\uFF0C\u53BB\u6389\u518D\u4EA4\uFF1A${target.key}`, target.reason);
+            continue;
+          }
+          const message = errorMessage2(error);
+          await write(storageKeys.interceptFailure, { at: Date.now(), message });
+          jarvis.log.warn("\u62E6\u622A\u5668\u6CA1\u80FD\u8D77\u6765\uFF1A\u4EE3\u7406\u7167\u5E38\u5F00\uFF0C\u8FD9\u4E00\u6B21\u6CA1\u6709\u6539\u5199", message);
+          return null;
+        }
+      }
+      return null;
+    }
+    /** 停拦截器（没在跑是空操作；没授权什么都不做）。 */
+    async stopIntercept(granted) {
+      if (!granted.includes(interceptCapability)) return;
+      try {
+        await jarvis.intercept.stop();
+      } catch (error) {
+        jarvis.log.warn("\u62E6\u622A\u5668\u6CA1\u80FD\u505C\u4E0B", errorMessage2(error));
+      }
+    }
+    /**
+     * MITM 与改写变了（开关、加删条目、导入、脚本下载到了、信任了证书、拦截器重启过）：开着就交一份新的给拦截器；
+     * 交给它的路由变了（端口、名单、信任、有没有规则）才重新载入 sing-box，只改了规则内容时不碰 sing-box。
+     * @returns 结果；没开着时为 `{ ok: true, message: "" }`。
+     */
+    async applyRewrite() {
+      const granted = await this.granted();
+      const preferences = await this.preferences();
+      const control = await this.control();
+      const kernel = await this.activeKernel();
+      if (!control || !kernel) {
+        if (!preferences.mitm) await this.stopIntercept(granted);
+        return { ok: true, message: "" };
+      }
+      if (this.busy) return { ok: false, message: `${this.busy}\uFF0C\u7A0D\u7B49` };
+      const routing = await this.ensureIntercept(granted, preferences);
+      if (routingDigest(routing) === control.interceptDigest) {
+        const failure = await read(storageKeys.interceptFailure);
+        return failure ? { ok: false, message: `\u62E6\u622A\u5668\u6CA1\u80FD\u8D77\u6765\uFF1A${failure.message}` } : { ok: true, message: "" };
+      }
+      return this.reload();
+    }
+    /**
+     * 开关 MITM 与改写：记进存储，开着就当场生效（关掉时停拦截器、把那几条路由从 sing-box 里拿掉）。
+     * @param on 开不开。
+     * @returns 结果。
+     */
+    async setMitm(on) {
+      const granted = await this.granted();
+      if (on && !granted.includes(interceptCapability)) return { ok: false, message: "\u8FD8\u6CA1\u6709\u6388\u6743\u300C\u4EE3\u7406\u300D\u89E3\u5F00 HTTPS \u4E0E\u6539\u5199\uFF1A\u5728\u300C\u4EE3\u7406\u300D\u91CC\u70B9\u6388\u6743" };
+      try {
+        await jarvis.storage.set(storageKeys.mitmEnabled, on);
+      } catch (error) {
+        return { ok: false, message: `\u6CA1\u80FD\u8BB0\u4E0B\u5F00\u5173\uFF1A${errorMessage2(error)}` };
+      }
+      const applied = await this.applyRewrite();
+      if (!applied.ok) return applied;
+      if (!on) return { ok: true, message: "MITM \u4E0E\u6539\u5199\u5DF2\u5173\u95ED" };
+      let state = null;
+      try {
+        state = (await jarvis.intercept.status()).ca.state;
+      } catch {
+        state = null;
+      }
+      return { ok: true, message: state === "trusted" ? "MITM \u4E0E\u6539\u5199\u5DF2\u6253\u5F00" : "\u6539\u5199\u5DF2\u6253\u5F00\uFF1BHTTPS \u8981\u5148\u4FE1\u4EFB\u672C\u673A\u8BC1\u4E66\u624D\u89E3\u5F97\u5F00" };
+    }
+    /**
+     * 让这台 Mac 信任本机 CA（系统弹一次密码框），信任之后把 MITM 那几条加进 sing-box。
+     * @returns 结果。
+     */
+    async trustCertificate() {
+      if (!(await this.granted()).includes(interceptCapability)) return { ok: false, message: "\u8FD8\u6CA1\u6709\u6388\u6743\u300C\u4EE3\u7406\u300D\u89E3\u5F00 HTTPS \u4E0E\u6539\u5199" };
+      try {
+        await jarvis.intercept.trust();
+      } catch (error) {
+        if (error.code === "cancelled") return { ok: false, message: "\u53D6\u6D88\u4E86\uFF1A\u8BC1\u4E66\u6CA1\u6709\u88AB\u4FE1\u4EFB" };
+        return { ok: false, message: `\u6CA1\u80FD\u4FE1\u4EFB\u8BC1\u4E66\uFF1A${errorMessage2(error)}` };
+      }
+      const applied = await this.applyRewrite();
+      return applied.ok ? { ok: true, message: "\u8FD9\u53F0 Mac \u5DF2\u4FE1\u4EFB Jarvis \u7684\u672C\u673A\u8BC1\u4E66" } : applied;
+    }
+    /**
+     * 撤掉信任（同样弹框），并把 MITM 那几条从 sing-box 里拿掉。
+     * @returns 结果。
+     */
+    async untrustCertificate() {
+      if (!(await this.granted()).includes(interceptCapability)) return { ok: false, message: "\u8FD8\u6CA1\u6709\u6388\u6743\u300C\u4EE3\u7406\u300D\u89E3\u5F00 HTTPS \u4E0E\u6539\u5199" };
+      try {
+        await jarvis.intercept.untrust();
+      } catch (error) {
+        if (error.code === "cancelled") return { ok: false, message: "\u53D6\u6D88\u4E86\uFF1A\u8BC1\u4E66\u4ECD\u88AB\u4FE1\u4EFB" };
+        return { ok: false, message: `\u6CA1\u80FD\u64A4\u9500\u4FE1\u4EFB\uFF1A${errorMessage2(error)}` };
+      }
+      const applied = await this.applyRewrite();
+      return applied.ok ? { ok: true, message: "\u5DF2\u64A4\u9500\u5BF9\u672C\u673A\u8BC1\u4E66\u7684\u4FE1\u4EFB\uFF1AHTTPS \u4E0D\u518D\u89E3\u5BC6" } : applied;
+    }
+    /**
+     * 按 Surge 写法手动加一条（与导入同一个解析器）。
+     * @param kind 哪一段。
+     * @param line 一行。
+     * @returns 结果。
+     */
+    async addRewrite(kind, line) {
+      const text = line.trim();
+      if (text.length === 0) return { ok: false, message: "\u5148\u5199\u4E00\u884C" };
+      const manual = await this.manualRewrite();
+      if (manual.entries.length >= maximumManualRewrites) return { ok: false, message: `\u624B\u52A8\u7684\u81F3\u591A ${maximumManualRewrites} \u6761` };
+      const taken = new Set(manual.entries.map((entry) => entry.id));
+      const parsed = parseRewriteLine(kind, text, "manual", taken);
+      if (!parsed.ok) return { ok: false, message: `${rewriteKindTitles[kind]}\uFF1A${parsed.reason}` };
+      if (manual.entries.some((entry) => entry.line === parsed.entry.line && entry.kind === kind)) return { ok: false, message: "\u8FD9\u4E00\u6761\u5DF2\u7ECF\u6709\u4E86" };
+      await this.writeManualRewrite(manual.hosts, [parsed.entry, ...manual.entries]);
+      const parts = [`\u52A0\u4E86\u4E00\u6761${rewriteKindTitles[kind]}`];
+      if (parsed.entry.script && !(await this.scriptURLs()).includes(parsed.entry.script.url)) parts.push("\u811A\u672C\u5730\u5740\u8981\u8D34\u8FDB \u8BBE\u7F6E \u203A\u300C\u89C4\u5219\u96C6\u4E0E\u811A\u672C\u5730\u5740\u300D\u624D\u4F1A\u4E0B\u8F7D");
+      else if (parsed.entry.script && (await this.granted()).includes("network.https")) {
+        const fetched = await this.updateScripts({ apply: false });
+        if (fetched.message) parts.push(fetched.message);
+      }
+      const applied = await this.applyRewrite();
+      if (!applied.ok) parts.push(applied.message);
+      return { ok: applied.ok, message: parts.join("\uFF1B") };
+    }
+    /**
+     * 手动加一个 MITM 域名（排在导入的前面）。
+     * @param host 域名（Surge Host List 写法，可以带 `-` 与 `:端口`）。
+     * @returns 结果。
+     */
+    async addMitmHost(host) {
+      const value = host.trim().replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+      const problem = hostProblem(value);
+      if (problem) return { ok: false, message: `\u300C${value || host}\u300D${problem}` };
+      const manual = await this.manualRewrite();
+      if (manual.hosts.some((entry) => entry.toLowerCase() === value.toLowerCase())) return { ok: false, message: "\u8FD9\u4E2A\u57DF\u540D\u5DF2\u7ECF\u5728\u540D\u5355\u91CC\u4E86" };
+      if (manual.hosts.length >= maximumManualHosts) return { ok: false, message: `\u624B\u52A8\u7684\u57DF\u540D\u81F3\u591A ${maximumManualHosts} \u4E2A` };
+      await this.writeManualRewrite([value, ...manual.hosts], manual.entries);
+      const applied = await this.applyRewrite();
+      return applied.ok ? { ok: true, message: `MITM \u540D\u5355\u52A0\u4E86 ${value}` } : applied;
+    }
+    /**
+     * 从名单里删一个域名：手动的直接删，导入的记进「删掉的」（重新导入后回来）。
+     * @param host 域名。
+     * @returns 结果。
+     */
+    async removeMitmHost(host) {
+      const manual = await this.manualRewrite();
+      const key = host.toLowerCase();
+      if (manual.hosts.some((entry) => entry.toLowerCase() === key)) {
+        await this.writeManualRewrite(manual.hosts.filter((entry) => entry.toLowerCase() !== key), manual.entries);
+      } else {
+        const state = await this.rewriteState();
+        if (!state.removedHosts.some((entry) => entry.toLowerCase() === key)) await write(storageKeys.rewriteState, { ...state, removedHosts: [...state.removedHosts, host] });
+      }
+      const applied = await this.applyRewrite();
+      return applied.ok ? { ok: true, message: `\u4ECE MITM \u540D\u5355\u91CC\u5220\u6389\u4E86 ${host}` } : applied;
+    }
+    /**
+     * 停用 / 启用一条（导入的与手动的都行）。
+     * @param id 条目 id。
+     * @param enabled 开不开。
+     * @returns 结果。
+     */
+    async setRewriteEnabled(id, enabled) {
+      const state = await this.rewriteState();
+      const disabled = state.disabled.filter((entry) => entry !== id);
+      const enabledList = state.enabled.filter((entry) => entry !== id);
+      const broken = { ...state.broken };
+      if (enabled) {
+        enabledList.push(id);
+        delete broken[id];
+      } else {
+        disabled.push(id);
+      }
+      await write(storageKeys.rewriteState, { ...state, disabled, enabled: enabledList, broken });
+      const applied = await this.applyRewrite();
+      return applied.ok ? { ok: true, message: enabled ? "\u8FD9\u4E00\u6761\u5DF2\u542F\u7528" : "\u8FD9\u4E00\u6761\u5DF2\u505C\u7528" } : applied;
+    }
+    /**
+     * 删掉一条手动加的（导入的只能停用：重新导入会把它带回来）。
+     * @param id 条目 id。
+     * @returns 结果。
+     */
+    async removeRewrite(id) {
+      const manual = await this.manualRewrite();
+      if (!manual.entries.some((entry) => entry.id === id)) return { ok: false, message: "\u5BFC\u5165\u7684\u6761\u76EE\u53EA\u80FD\u505C\u7528\uFF1A\u91CD\u65B0\u5BFC\u5165\u4F1A\u628A\u5B83\u5E26\u56DE\u6765" };
+      await this.writeManualRewrite(manual.hosts, manual.entries.filter((entry) => entry.id !== id));
+      const state = await this.rewriteState();
+      const broken = { ...state.broken };
+      delete broken[id];
+      await write(storageKeys.rewriteState, { ...state, disabled: state.disabled.filter((entry) => entry !== id), enabled: state.enabled.filter((entry) => entry !== id), broken });
+      const applied = await this.applyRewrite();
+      return applied.ok ? { ok: true, message: "\u5220\u6389\u4E86\u8FD9\u4E00\u6761" } : applied;
+    }
+    /**
+     * 下载规则用到的脚本——只下载用户贴进「规则集与脚本地址」的那些（M-8：贴进去 = 同意下载、同意在 Jarvis 的沙箱里跑）。
+     * 每个各自成败：没下载到的留着上一次的源码。`force` 省略时只下载过了 `script-update-interval` 的。
+     * @param options `force` 全部重下；`apply` 源码变了且开着就交给拦截器（默认要）。
+     * @returns 结果；没有脚本为 `{ ok: true, message: "" }`。
+     */
+    async updateScripts(options = {}) {
+      const preferences = await this.preferences();
+      const inputs = await this.interceptInputs(preferences, false);
+      const refs = /* @__PURE__ */ new Map();
+      for (const entry of inputs.entries) if (entry.script && !refs.has(entry.script.id)) refs.set(entry.script.id, entry.script);
+      if (refs.size === 0) return { ok: true, message: "" };
+      const allowed = new Set(await this.scriptURLs());
+      const records = { ...inputs.records };
+      const now = Date.now();
+      let fetched = 0;
+      let waiting = 0;
+      let changed = false;
+      const failures = [];
+      for (const ref of refs.values()) {
+        const before = records[ref.id];
+        const base = before ?? { id: ref.id, name: ref.name, url: ref.url, fetchedAt: null, attemptedAt: null, error: null, bytes: 0, digest: "", chunks: 0 };
+        if (!allowed.has(ref.url)) {
+          waiting += 1;
+          records[ref.id] = { ...base, error: base.chunks > 0 ? base.error : "\u8FD8\u6CA1\u8D34\u8FDB\u300C\u89C4\u5219\u96C6\u4E0E\u811A\u672C\u5730\u5740\u300D" };
+          continue;
+        }
+        const due = options.force || base.fetchedAt === null || now - base.fetchedAt >= ref.updateInterval * 1e3;
+        if (!due) continue;
+        try {
+          const response = await jarvis.net.fetch(ref.url, { method: "GET" });
+          if (response.status < 200 || response.status >= 300) throw new Error(`\u670D\u52A1\u5668\u56DE\u4E86 HTTP ${response.status}`);
+          const source = response.text;
+          const bytes = utf8Length(source);
+          if (bytes === 0) throw new Error("\u4E0B\u8F7D\u5230\u7684\u662F\u7A7A\u6587\u4EF6");
+          if (bytes > maximumScriptBytes) throw new Error(`\u811A\u672C\u6709 ${Math.round(bytes / 1024)} KB\uFF0C\u8D85\u8FC7 512 KB`);
+          const sourceDigest = digest(source);
+          const blocks = chunkText(source);
+          for (let index = 0; index < blocks.length; index += 1) await write(scriptChunkKey(ref.id, index), blocks[index]);
+          for (let stale = blocks.length; stale < base.chunks; stale += 1) await remove(scriptChunkKey(ref.id, stale));
+          changed || (changed = sourceDigest !== base.digest);
+          records[ref.id] = { ...base, name: ref.name, url: ref.url, fetchedAt: now, attemptedAt: now, error: null, bytes, digest: sourceDigest, chunks: blocks.length };
+          fetched += 1;
+        } catch (error) {
+          failures.push(`${ref.name}\uFF1A${errorMessage2(error)}`);
+          records[ref.id] = { ...base, attemptedAt: now, error: errorMessage2(error) };
+        }
+      }
+      await write(storageKeys.scripts, records);
+      if (changed) {
+        const state = await this.rewriteState();
+        const broken = { ...state.broken };
+        for (const id of refs.keys()) delete broken[id];
+        await write(storageKeys.rewriteState, { ...state, broken });
+      }
+      const parts = [];
+      if (fetched > 0) parts.push(`\u4E0B\u8F7D\u4E86 ${fetched} \u4E2A\u811A\u672C`);
+      if (waiting > 0) parts.push(`${waiting} \u4E2A\u811A\u672C\u8FD8\u6CA1\u8D34\u8FDB\u300C\u89C4\u5219\u96C6\u4E0E\u811A\u672C\u5730\u5740\u300D`);
+      if (failures.length > 0) parts.push(`\u6CA1\u4E0B\u8F7D\u5230\uFF1A${failures.join("\uFF1B")}`);
+      if (changed && options.apply !== false) {
+        const applied = await this.applyRewrite();
+        if (!applied.ok) parts.push(applied.message);
+      }
+      return { ok: failures.length === 0, message: parts.join("\uFF1B"), changed };
+    }
+    /**
+     * 后台每 30 秒一次（M-13）：开着、要改写时，拦截器没在跑或换了端口（Jarvis 那一侧重启过）就重新交一份并重新载入；脚本到点就重下。
+     * @returns 做了什么（没做为空串）。
+     */
+    async maintainIntercept() {
+      const granted = await this.granted();
+      if (!granted.includes(interceptCapability)) return "";
+      const preferences = await this.preferences();
+      if (!preferences.mitm) return "";
+      const control = await this.control();
+      if (!control || control.starting || this.busy) return "";
+      if (!await this.activeKernel()) return "";
+      let status = null;
+      try {
+        status = await jarvis.intercept.status();
+      } catch {
+        status = null;
+      }
+      const parts = [];
+      let scriptsChanged = false;
+      if (granted.includes("network.https")) {
+        const scripts = await this.updateScripts({ apply: false });
+        scriptsChanged = scripts.changed === true;
+        if (scripts.message && !scripts.ok) parts.push(scripts.message);
+      }
+      if (!status?.running || status.port !== control.interceptPort || scriptsChanged) {
+        if (!status?.running || status.port !== control.interceptPort) jarvis.log.info("\u62E6\u622A\u5668\u6CA1\u5728\u8DD1\u6216\u6362\u4E86\u7AEF\u53E3\uFF1A\u91CD\u65B0\u4EA4\u4E00\u4EFD");
+        const applied = await this.applyRewrite();
+        parts.unshift(applied.message || (scriptsChanged ? "\u811A\u672C\u66F4\u65B0\u4E86" : "\u91CD\u65B0\u4EA4\u4E86\u4E00\u4EFD\u7ED9\u62E6\u622A\u5668"));
+      }
+      return parts.filter((part) => part).join("\uFF1B");
+    }
+    /**
+     * 拉一遍导入配置里的外部规则集——只拉用户贴进「规则集与脚本地址」的那些（宿主只放行用户亲手填的主机）。每个各自成败：没拉到的留着上一次的内容。
      * @param options `reload`：拉完、内容变了且开着就重新载入（默认要）。
      * @returns 结果；没导入、没有外部规则集为 `{ ok: true, message: "" }`。
      */
@@ -4623,7 +5887,7 @@
         const base = before ?? { ...ref, fetchedAt: null, attemptedAt: null, error: null, total: 0, skipped: 0, hasIP: false, chunks: 0 };
         if (!allowed.has(ref.url)) {
           waiting += 1;
-          next[ref.tag] = { ...base, error: base.chunks > 0 ? base.error : "\u8FD8\u6CA1\u8D34\u8FDB\u300C\u89C4\u5219\u96C6\u5730\u5740\u300D" };
+          next[ref.tag] = { ...base, error: base.chunks > 0 ? base.error : "\u8FD8\u6CA1\u8D34\u8FDB\u300C\u89C4\u5219\u96C6\u4E0E\u811A\u672C\u5730\u5740\u300D" };
           continue;
         }
         const now = Date.now();
@@ -4645,7 +5909,7 @@
       await write(storageKeys.ruleSets, next);
       const parts = [];
       if (fetched > 0) parts.push(`\u62C9\u5230 ${fetched} \u4E2A\u5916\u90E8\u89C4\u5219\u96C6`);
-      if (waiting > 0) parts.push(`${waiting} \u4E2A\u8FD8\u6CA1\u8D34\u8FDB\u300C\u89C4\u5219\u96C6\u5730\u5740\u300D`);
+      if (waiting > 0) parts.push(`${waiting} \u4E2A\u8FD8\u6CA1\u8D34\u8FDB\u300C\u89C4\u5219\u96C6\u4E0E\u811A\u672C\u5730\u5740\u300D`);
       if (failures.length > 0) parts.push(`\u6CA1\u62C9\u5230\uFF1A${failures.join("\uFF1B")}`);
       if (changed && options.reload !== false) {
         const reloaded = await this.reload();
@@ -4841,6 +6105,7 @@
     if (action === "reject") return "\u62D2\u7EDD";
     const tag = action.slice("route(".length, -1);
     if (tag === DIRECT_TAG) return "\u76F4\u8FDE";
+    if (tag === INTERCEPT_TAG) return "\u62E6\u622A\u5668";
     return tag;
   }
   function noteOf(origin) {
@@ -4857,6 +6122,8 @@
         return "Surge \u7684 FINAL";
       case "china":
         return "\u5185\u7F6E\uFF1A\u4E2D\u56FD\u5927\u9646\u76F4\u8FDE";
+      case "intercept":
+        return origin.what === "quic" ? "MITM \u540D\u5355\u91CC\u7684\u57DF\u540D\u4E0D\u8D70 QUIC\uFF1A\u6D4F\u89C8\u5668\u56DE\u843D TCP \u624D\u8FDB\u5F97\u4E86\u62E6\u622A\u5668" : origin.what === "mitm" ? "MITM \u540D\u5355\uFF1A\u4EA4\u7ED9 Jarvis \u62E6\u622A\u5668\u89E3\u5BC6\u3001\u6539\u5199" : "\u660E\u6587 HTTP\uFF1A\u4EA4\u7ED9 Jarvis \u62E6\u622A\u5668\u6539\u5199";
       default:
         return "";
     }
@@ -4885,8 +6152,10 @@
       const origin = plan.origins[index] ?? { kind: "plumbing" };
       const signature = signatureOf(rule);
       if (!signature || origin.kind === "plumbing") continue;
-      const type = rule.type === "logical" ? String(rule.mode ?? "and").toUpperCase() : signature.keys.length === 0 ? "FINAL" : [...new Set(signature.keys.filter((key) => !(origin.kind === "lan" && key === "domain_suffix")).map((key) => typeTitles[key] ?? key.toUpperCase()))].join(" + ");
-      rows.push({ id: rows.length + 1, type, target: targetOf(signature.values, titles), policy: policyColumn(signature.action), hits: counts.get(index) ?? 0, note: noteOf(origin) });
+      const type = origin.kind === "intercept" ? { quic: "QUIC \u62E6\u622A", mitm: "MITM", http: "\u660E\u6587 HTTP" }[origin.what] : rule.type === "logical" ? String(rule.mode ?? "and").toUpperCase() : signature.keys.length === 0 ? "FINAL" : [...new Set(signature.keys.filter((key) => !(origin.kind === "lan" && key === "domain_suffix")).map((key) => typeTitles[key] ?? key.toUpperCase()))].join(" + ");
+      const values = origin.kind === "intercept" ? new Map([...signature.values].filter(([key]) => !["inbound", "network", "protocol"].includes(key))) : signature.values;
+      const target = origin.kind === "intercept" && ![...values.keys()].some((key) => key !== "port") ? origin.what === "http" ? "\u4EFB\u4F55\u4E3B\u673A" : "\u5168\u90E8\u57DF\u540D" : targetOf(values, titles);
+      rows.push({ id: rows.length + 1, type, target, policy: policyColumn(signature.action), hits: counts.get(index) ?? 0, note: noteOf(origin) });
     }
     rows.push({
       id: rows.length + 1,
@@ -5429,6 +6698,15 @@
         for (; ; ) {
           await sleep(scheduleTickMs);
           try {
+            const maintained = await this.core.maintainIntercept();
+            if (maintained) {
+              jarvis.log.info("\u62E6\u622A\u5668\u7EF4\u62A4", maintained);
+              await this.refresh();
+            }
+          } catch (error) {
+            jarvis.log.warn("\u62E6\u622A\u5668\u7EF4\u62A4\u51FA\u9519", errorMessage2(error));
+          }
+          try {
             const preferences = await this.core.preferences();
             const schedule = await jarvis.storage.get(storageKeys.schedule) ?? { lastAttemptAt: null, lastSuccessAt: null };
             if (!isUpdateDue(schedule, preferences.updateInterval, Date.now())) continue;
@@ -5546,16 +6824,323 @@
     }
   };
 
+  // extensions/proxy/src/rewrite-page.ts
+  var maximumHostRows = 80;
+  var maximumRuleRows = 300;
+  var maximumLogRows = 120;
+  var subtitleLimit = 120;
+  var addKinds = [
+    { value: "host", title: "MITM \u57DF\u540D", placeholder: "*.example.com \u6216 api.example.com:8443" },
+    { value: "url", title: "URL \u6539\u5199", placeholder: "^https?://ad\\.example\\.com - reject" },
+    { value: "header", title: "Header", placeholder: "http-request ^https://api\\.example\\.com header-add DNT 1" },
+    { value: "body", title: "Body", placeholder: 'http-response ^https://api\\.example\\.com/feed "ad":true "ad":false' },
+    { value: "mapLocal", title: "Map Local", placeholder: '^https://api\\.example\\.com/config data-type=text data="{}"' },
+    { value: "script", title: "\u811A\u672C", placeholder: "\u540D\u5B57 = type=http-response,pattern=^https://\u2026,requires-body=1,script-path=https://\u2026" }
+  ];
+  function clip2(text, limit) {
+    return text.length <= limit ? text : `${text.slice(0, limit - 1)}\u2026`;
+  }
+  function headerStatus(session2, snapshot) {
+    const message = session2.headerMessage(Date.now());
+    if (message) return { text: message.message, tint: message.ok ? "live" : "alert" };
+    const view = snapshot.rewrite;
+    if (!snapshot.granted.includes(interceptCapability)) return { text: "\u8FD8\u6CA1\u6388\u6743\u89E3\u5F00 HTTPS \u4E0E\u6539\u5199\uFF1A\u6253\u5F00\u5F00\u5173\u65F6\u4F1A\u95EE\u4E00\u6B21", tint: "neutral" };
+    if (!snapshot.preferences.mitm) return { text: `MITM \u4E0E\u6539\u5199\u5173\u7740 \xB7 \u540D\u5355 ${view.hosts.length} \u4E2A\u57DF\u540D \xB7 \u89C4\u5219 ${view.ruleCount} \u6761`, tint: "neutral" };
+    if (snapshot.interceptFailure) return { text: `\u62E6\u622A\u5668\u6CA1\u80FD\u8D77\u6765\uFF1A${snapshot.interceptFailure.message}`, tint: "alert" };
+    const status = snapshot.intercept;
+    if (snapshot.phase !== "running" || !status?.running) return { text: `\u4EE3\u7406\u5F00\u542F\u540E\u751F\u6548 \xB7 \u540D\u5355 ${view.hosts.length} \u4E2A\u57DF\u540D \xB7 \u89C4\u5219 ${view.ruleCount} \u6761`, tint: "neutral" };
+    const trust = status.ca.state === "trusted" ? "" : " \xB7 \u8BC1\u4E66\u672A\u4FE1\u4EFB\uFF0CHTTPS \u4E0D\u89E3\u5BC6";
+    return {
+      text: `\u540D\u5355 ${view.hosts.length} \u4E2A\u57DF\u540D \xB7 \u89C4\u5219 ${view.ruleCount} \u6761 \xB7 \u672C\u6B21\u89E3\u5BC6 ${status.counters.decrypted} \u6761\u8FDE\u63A5\u3001\u6539\u5199 ${status.counters.rewritten} \u6B21${trust}`,
+      tint: status.ca.state === "trusted" ? "live" : "amber"
+    };
+  }
+  function rewritePage(session2, snapshot) {
+    const busy = session2.core.busy !== null;
+    const granted = snapshot.granted.includes(interceptCapability);
+    const status = headerStatus(session2, snapshot);
+    const controls = [
+      ui.toggle({ key: "mitm-toggle", title: "MITM \u4E0E\u6539\u5199", subtitle: "\u540D\u5355\u91CC\u7684 HTTPS \u4EA4\u7ED9 Jarvis \u89E3\u5BC6\uFF0C\u89C4\u5219\u4E0E\u811A\u672C\u6539\u8BF7\u6C42\u548C\u54CD\u5E94", value: snapshot.preferences.mitm, disabled: busy, onChange: (on) => void session2.setMitm(on) })
+    ];
+    if (granted && snapshot.intercept && snapshot.intercept.ca.state !== "trusted") {
+      controls.push(ui.button({ key: "mitm-trust", title: "\u4FE1\u4EFB\u8BC1\u4E66", symbol: "checkmark.shield", variant: "primary", size: "bar", disabled: busy, onPress: () => void session2.trustCertificate() }));
+    }
+    const children = [layout.header({ key: "rewrite-header", title: "\u6539\u5199", subtitle: clip2(status.text, subtitleLimit), tint: status.tint, children: controls })];
+    const notices = rewriteNotices(session2, snapshot);
+    if (notices.length > 0) children.push(...notices);
+    children.push(
+      layout.grid({ key: "rewrite-top", minimum: 360, spacing: "regular", children: [certificatePanel(session2, snapshot), hostsPanel(session2, snapshot)] }),
+      rulesPanel(session2, snapshot),
+      addPanel(session2),
+      scriptsPanel(session2, snapshot),
+      logPanel(session2)
+    );
+    return children;
+  }
+  function rewriteNotices(session2, snapshot) {
+    const view = snapshot.rewrite;
+    const notes2 = [];
+    if (view.legacyImport) {
+      notes2.push(
+        ui.note({
+          key: "rewrite-legacy",
+          tint: "amber",
+          title: "\u5BFC\u5165\u7684\u914D\u7F6E\u65E9\u4E8E\u8FD9\u4E00\u7248",
+          body: "\u5F53\u65F6 MITM\u3001URL Rewrite\u3001Script \u8FD9\u51E0\u6BB5\u53EA\u6570\u4E0D\u8F6C\u3002\u91CD\u65B0\u5BFC\u5165\u4E00\u6B21\u540C\u4E00\u4EFD\u914D\u7F6E\u5C31\u5E26\u4E0A\u4E86\uFF1B\u505C\u7528\u8FC7\u7684\u6761\u76EE\u7167\u65E7\u3002",
+          actions: [{ id: "reimport", title: "\u91CD\u65B0\u5BFC\u5165", symbol: "square.and.arrow.down", disabled: session2.core.busy !== null, onPress: () => void session2.importSurge() }]
+        })
+      );
+    }
+    const status = snapshot.intercept;
+    if (snapshot.preferences.mitm && status && status.ca.state !== "trusted") {
+      notes2.push(
+        ui.note({
+          key: "rewrite-untrusted",
+          tint: "amber",
+          title: "HTTPS \u8FD8\u4E0D\u4F1A\u89E3\u5BC6",
+          body: "\u8FD9\u53F0 Mac \u8FD8\u6CA1\u4FE1\u4EFB Jarvis \u7684\u672C\u673A\u8BC1\u4E66\uFF1A\u73B0\u5728\u53EA\u6539\u660E\u6587 HTTP\u3002\u70B9\u300C\u4FE1\u4EFB\u8BC1\u4E66\u300D\uFF0C\u7CFB\u7EDF\u4F1A\u8981\u4F60\u8F93\u4E00\u6B21\u767B\u5F55\u5BC6\u7801\uFF1B\u79C1\u94A5\u53EA\u5728\u4F60\u7684\u94A5\u5319\u4E32\u4E0E Jarvis \u91CC\uFF0C\u4E0D\u7ECF\u8FC7\u4EFB\u4F55\u6269\u5C55\u3002"
+        })
+      );
+    }
+    if (status && status.rejectedHosts.length > 0) {
+      notes2.push(
+        ui.note({
+          key: "rewrite-rejected",
+          tint: "neutral",
+          title: `${status.rejectedHosts.length} \u4E2A\u57DF\u540D\u62D2\u7EDD\u4E86\u672C\u673A\u8BC1\u4E66`,
+          body: `\u8FD9\u4E9B\u5E94\u7528\u56FA\u5B9A\u4E86\u8BC1\u4E66\uFF08pinning\uFF09\uFF0C\u8FD9\u6B21\u4F1A\u8BDD\u6539\u4E3A\u539F\u6837\u900F\u4F20\uFF1A${clip2(status.rejectedHosts.slice(0, 8).join("\u3001"), 300)}\u3002\u4ECE\u540D\u5355\u91CC\u5220\u6389\u5B83\u4EEC\u5C31\u4E0D\u518D\u5C1D\u8BD5\u3002`
+        })
+      );
+    }
+    return notes2;
+  }
+  function certificatePanel(session2, snapshot) {
+    const busy = session2.core.busy !== null;
+    const ca = snapshot.intercept?.ca;
+    const actions = [];
+    const children = [];
+    if (!snapshot.granted.includes(interceptCapability)) {
+      children.push(ui.text({ key: "ca-grant", style: "footnote", text: "\u6253\u5F00\u300CMITM \u4E0E\u6539\u5199\u300D\u65F6\u4F1A\u5148\u95EE\u4E00\u6B21\u6388\u6743\uFF1BJarvis \u7B2C\u4E00\u6B21\u7528\u65F6\u751F\u6210\u4E00\u5F20\u53EA\u5C5E\u4E8E\u8FD9\u53F0 Mac \u7684\u6839\u8BC1\u4E66\u3002" }));
+    } else if (!ca || ca.state === "missing") {
+      children.push(ui.text({ key: "ca-missing", style: "footnote", text: "\u8FD8\u6CA1\u751F\u6210\uFF1A\u7B2C\u4E00\u6B21\u6253\u5F00 MITM \u6216\u70B9\u300C\u4FE1\u4EFB\u8BC1\u4E66\u300D\u65F6\u751F\u6210\uFF0C\u79C1\u94A5\u53EA\u5B58\u5728\u767B\u5F55\u94A5\u5319\u4E32\u91CC\u3002" }));
+      actions.push({ id: "trust", title: "\u4FE1\u4EFB\u8BC1\u4E66", symbol: "checkmark.shield", disabled: busy, onPress: () => void session2.trustCertificate() });
+    } else {
+      children.push(
+        ui.readout({ key: "ca-state", label: "\u72B6\u6001", value: ca.state === "trusted" ? "\u8FD9\u53F0 Mac \u5DF2\u4FE1\u4EFB" : "\u8FD8\u6CA1\u88AB\u4FE1\u4EFB\uFF1AHTTPS \u4E0D\u89E3\u5BC6", tint: ca.state === "trusted" ? "live" : "amber" }),
+        ui.readout({ key: "ca-name", label: "\u540D\u5B57", value: ca.commonName ?? "\u2014" })
+      );
+      if (ca.sha256) children.push(ui.readout({ key: "ca-sha", label: "SHA-256", value: ca.sha256.replace(/(.{8})/g, "$1 ").trim(), copy: true }));
+      if (ca.notAfter) children.push(ui.readout({ key: "ca-expiry", label: "\u6709\u6548\u671F\u81F3", value: new Date(ca.notAfter).toISOString().slice(0, 10) }));
+      if (ca.state === "trusted") actions.push({ id: "untrust", title: "\u64A4\u9500\u4FE1\u4EFB", symbol: "xmark.shield", tint: "danger", disabled: busy, onPress: () => void session2.untrustCertificate() });
+      else actions.push({ id: "trust", title: "\u4FE1\u4EFB\u8BC1\u4E66", symbol: "checkmark.shield", disabled: busy, onPress: () => void session2.trustCertificate() });
+    }
+    const mitm = snapshot.rewrite.mitm;
+    if (mitm?.skipCertVerify) children.push(ui.text({ key: "ca-skip", style: "footnote", tint: "amber", text: "\u5BFC\u5165\u7684\u914D\u7F6E\u5199\u4E86 skip-server-cert-verify\uFF1A\u62E6\u622A\u5668\u8FDE\u6E90\u7AD9\u65F6\u4E0D\u6821\u9A8C\u6E90\u7AD9\u7684\u8BC1\u4E66\uFF08\u4E0E Surge \u76F8\u540C\uFF09\u3002" }));
+    return ui.section({ key: "rewrite-ca", title: "\u672C\u673A\u8BC1\u4E66", actions, children });
+  }
+  function hostsPanel(session2, snapshot) {
+    const view = snapshot.rewrite;
+    const manual = new Set(view.manualHosts.map((host) => host.toLowerCase()));
+    const shown = view.hosts.slice(0, maximumHostRows);
+    const children = [];
+    if (view.hosts.length === 0) {
+      children.push(ui.text({ key: "hosts-empty", style: "footnote", text: "\u540D\u5355\u662F\u7A7A\u7684\uFF1A\u5BFC\u5165 Surge \u914D\u7F6E\u7684 [MITM]\uFF0C\u6216\u5728\u4E0B\u9762\u300C\u6DFB\u52A0\u4E00\u6761\u300D\u91CC\u9009\u300CMITM \u57DF\u540D\u300D\u3002\u540D\u5355\u5916\u7684 HTTPS \u539F\u6837\u900F\u4F20\u3002" }));
+    } else {
+      children.push(
+        ui.list({
+          key: "hosts-list",
+          children: shown.map(
+            (host) => ui.row({
+              key: `host:${host}`,
+              symbol: host.startsWith("-") ? "minus.circle" : "lock.open",
+              title: host,
+              subtitle: `${manual.has(host.toLowerCase()) ? "\u624B\u52A8\u52A0\u7684" : "\u5BFC\u5165\u7684"}${host.startsWith("-") ? " \xB7 \u6392\u9664" : ""}`,
+              actions: [{ id: "remove", title: "\u5220\u6389", symbol: "trash", help: `\u4ECE\u540D\u5355\u91CC\u5220\u6389 ${host}`, onPress: () => void session2.removeMitmHost(host) }]
+            })
+          )
+        })
+      );
+      if (view.hosts.length > shown.length) children.push(ui.text({ key: "hosts-more", style: "footnote", text: `\u53E6\u6709 ${view.hosts.length - shown.length} \u4E2A\u6CA1\u5217\u51FA\u6765` }));
+    }
+    if (view.state.removedHosts.length > 0) children.push(ui.text({ key: "hosts-removed", style: "footnote", text: `\u5220\u6389\u4E86 ${view.state.removedHosts.length} \u4E2A\u5BFC\u5165\u7684\u57DF\u540D\uFF1A\u91CD\u65B0\u5BFC\u5165\u540E\u56DE\u6765\u3002` }));
+    return ui.section({ key: "rewrite-hosts", title: "MITM \u540D\u5355", trailing: `${view.hosts.length} \u4E2A`, children });
+  }
+  function entryState(entry, snapshot) {
+    if (!isEntryEnabled(entry, snapshot.rewrite.state)) return "\u505C\u7528";
+    const omitted = snapshot.rewrite.omitted.find((item) => item.id === entry.id);
+    if (omitted) return omitted.reason;
+    return "\u5728\u7528";
+  }
+  function rulesPanel(session2, snapshot) {
+    const view = snapshot.rewrite;
+    const hits = new Map((snapshot.intercept?.rules ?? []).map((rule) => [rule.id, rule]));
+    const rows = view.entries.slice(0, maximumRuleRows);
+    const children = [
+      layout.table({
+        key: "rewrite-table",
+        label: "\u6539\u5199\u89C4\u5219",
+        columns: [
+          { title: "\u7C7B\u578B" },
+          { title: "\u5339\u914D", width: "fill", mono: true },
+          { title: "\u52A8\u4F5C", width: "wide" },
+          { title: "\u6765\u6E90" },
+          { title: "\u547D\u4E2D", width: "narrow", alignment: "trailing" },
+          { title: "\u72B6\u6001" }
+        ],
+        rows: rows.map((entry) => {
+          const stats = hits.get(entry.id);
+          const state = entryState(entry, snapshot);
+          return {
+            id: entry.id,
+            cells: [rewriteKindTitles[entry.kind], clip2(entry.match, 200), clip2(entry.action, 120), entry.origin === "manual" ? "\u624B\u52A8" : "\u5BFC\u5165", String(stats?.hits ?? 0), clip2(state, 40)],
+            ...state === "\u5728\u7528" ? {} : { tint: state === "\u505C\u7528" ? "neutral" : "amber" }
+          };
+        }),
+        emptyText: "\u8FD8\u6CA1\u6709\u6539\u5199\u89C4\u5219\uFF1A\u5BFC\u5165 Surge \u914D\u7F6E\uFF0C\u6216\u5728\u4E0B\u9762\u6DFB\u52A0\u4E00\u6761",
+        ...session2.rewriteSelection ? { selection: session2.rewriteSelection } : {},
+        onSelect: (id) => session2.selectRewrite(id)
+      })
+    ];
+    if (view.entries.length > rows.length) children.push(ui.text({ key: "rewrite-table-more", style: "footnote", text: `\u53E6\u6709 ${view.entries.length - rows.length} \u6761\u6CA1\u5217\u51FA\u6765\uFF08\u8868\u91CC\u81F3\u591A ${maximumRuleRows} \u884C\uFF09` }));
+    const selected = view.entries.find((entry) => entry.id === session2.rewriteSelection);
+    if (selected) children.push(detail(session2, snapshot, selected));
+    else if (view.entries.length > 0) children.push(ui.text({ key: "rewrite-table-help", style: "footnote", text: "\u70B9\u4E00\u884C\u770B\u539F\u6587\u3001\u505C\u7528\u6216\u5220\u6389\u5B83\u3002\u6267\u884C\u987A\u5E8F\u7167 Surge\uFF1A\u8BF7\u6C42\u9636\u6BB5 Header \u2192 URL\uFF08\u7B2C\u4E00\u6761\u547D\u4E2D\uFF09\u2192 Map Local \u2192 Body \u2192 \u811A\u672C\uFF1B\u54CD\u5E94\u9636\u6BB5 Header \u2192 Body \u2192 \u811A\u672C\u3002" }));
+    return ui.section({ key: "rewrite-rules", title: "\u6539\u5199\u89C4\u5219", trailing: `${view.ruleCount} / ${view.entries.length} \u6761\u5728\u7528`, children });
+  }
+  function detail(session2, snapshot, entry) {
+    const busy = session2.core.busy !== null;
+    const enabled = isEntryEnabled(entry, snapshot.rewrite.state);
+    const stats = snapshot.intercept?.rules.find((rule) => rule.id === entry.id);
+    const scriptStats = entry.script ? snapshot.intercept?.scripts.find((script) => script.id === entry.script.id) : void 0;
+    const actions = [
+      enabled ? { id: "disable", title: "\u505C\u7528", symbol: "pause.circle", disabled: busy, onPress: () => void session2.setRewriteEnabled(entry.id, false) } : { id: "enable", title: "\u542F\u7528", symbol: "play.circle", disabled: busy, onPress: () => void session2.setRewriteEnabled(entry.id, true) }
+    ];
+    if (entry.origin === "manual") actions.push({ id: "delete", title: "\u5220\u6389", symbol: "trash", tint: "danger", disabled: busy, onPress: () => void session2.removeRewrite(entry.id) });
+    const original = entry.kind === "script" && entry.script ? `${entry.rule.phase === "response" ? "http-response" : "http-request"} ${entry.match} \xB7 ${entry.script.url}` : entry.line;
+    const children = [
+      ui.text({ key: "detail-line", style: "mono", text: original, selectable: true }),
+      ui.readout({ key: "detail-state", label: "\u72B6\u6001", value: entryState(entry, snapshot) }),
+      ui.readout({ key: "detail-hits", label: "\u547D\u4E2D", value: stats ? `${stats.hits} \u6B21${stats.lastHitAt ? ` \xB7 \u6700\u8FD1 ${formatAge(stats.lastHitAt, Date.now())}` : ""}${stats.failures > 0 ? ` \xB7 ${stats.failures} \u6B21\u6CA1\u6539\u6210` : ""}` : "\u672C\u6B21\u8FD8\u6CA1\u547D\u4E2D" })
+    ];
+    if (stats?.lastError) children.push(ui.text({ key: "detail-error", style: "footnote", tint: "alert", text: stats.lastError }));
+    if (scriptStats) {
+      children.push(ui.readout({ key: "detail-script", label: "\u811A\u672C", value: `\u8DD1\u4E86 ${scriptStats.runs} \u6B21 \xB7 ${scriptStats.failures} \u6B21\u5931\u8D25 \xB7 ${scriptStats.timeouts} \u6B21\u8D85\u65F6${scriptStats.stuck ? " \xB7 \u5361\u4F4F\u4E86\uFF08\u62E6\u622A\u5668\u91CD\u542F\u524D\u76F4\u63A5\u653E\u884C\uFF09" : ""}` }));
+      if (scriptStats.lastError) children.push(ui.text({ key: "detail-script-error", style: "footnote", tint: "alert", text: scriptStats.lastError }));
+    }
+    return ui.section({ key: "rewrite-detail", title: `${rewriteKindTitles[entry.kind]} \xB7 ${entry.origin === "manual" ? "\u624B\u52A8" : "\u5BFC\u5165"}`, actions, children });
+  }
+  function addPanel(session2) {
+    const busy = session2.core.busy !== null;
+    const current = addKinds.find((kind) => kind.value === session2.rewriteKind) ?? addKinds[0];
+    return ui.section({
+      key: "rewrite-add",
+      title: "\u6309 Surge \u5199\u6CD5\u6DFB\u52A0\u4E00\u6761",
+      actions: [{ id: "add", title: "\u6DFB\u52A0", symbol: "plus", disabled: busy, onPress: () => void session2.addRewrite() }],
+      children: [
+        ui.segmented({
+          key: "rewrite-kind",
+          label: "\u52A0\u5230\u54EA\u4E00\u6BB5",
+          value: current.value,
+          options: addKinds.map((kind) => ({ value: kind.value, title: kind.title })),
+          onChange: (value) => session2.setRewriteKind(value)
+        }),
+        ui.field({
+          key: "rewrite-input",
+          label: `${current.title}\uFF1A\u4E00\u884C Surge \u5199\u6CD5`,
+          value: session2.rewriteInput,
+          placeholder: current.placeholder,
+          mono: true,
+          disabled: busy,
+          onChange: (value) => session2.setRewriteInput(value),
+          onSubmit: () => void session2.addRewrite()
+        }),
+        ui.text({
+          key: "rewrite-add-help",
+          style: "footnote",
+          text: current.value === "script" ? "\u811A\u672C\u5730\u5740\u4E5F\u8981\u8D34\u8FDB \u8BBE\u7F6E \u203A\u300C\u89C4\u5219\u96C6\u4E0E\u811A\u672C\u5730\u5740\u300D\uFF1A\u8D34\u8FDB\u53BB\u7684\u624D\u4F1A\u4E0B\u8F7D\u3001\u624D\u4F1A\u5728 Jarvis \u7684\u6C99\u7BB1\u91CC\u8DD1\u3002" : current.value === "host" ? "* \u4E0E ? \u662F\u901A\u914D\uFF0C- \u5F00\u5934\u662F\u6392\u9664\uFF0C\u4E0D\u5E26\u7AEF\u53E3\u53EA\u7BA1 443\u3002\u624B\u52A8\u52A0\u7684\u6392\u5728\u5BFC\u5165\u7684\u524D\u9762\u3002" : "\u4E0E\u5BFC\u5165\u7528\u7684\u662F\u540C\u4E00\u4E2A\u89E3\u6790\u5668\uFF1BHTTPS \u7684\u7F51\u5740\u8981\u5B83\u7684\u57DF\u540D\u5728 MITM \u540D\u5355\u91CC\u624D\u6539\u5F97\u5230\u3002"
+        })
+      ]
+    });
+  }
+  function scriptsPanel(session2, snapshot) {
+    const view = snapshot.rewrite;
+    const busy = session2.core.busy !== null;
+    const allowed = new Set(view.scriptURLs);
+    const stats = new Map((snapshot.intercept?.scripts ?? []).map((script) => [script.id, script]));
+    if (view.scripts.length === 0) {
+      return ui.section({
+        key: "rewrite-scripts",
+        title: "\u811A\u672C",
+        children: [ui.text({ key: "scripts-empty", style: "footnote", text: "\u6CA1\u6709\u811A\u672C\u3002\u811A\u672C\u5728 Jarvis \u81EA\u5DF1\u7684\u6C99\u7BB1\u91CC\u8DD1\uFF1A\u53EA\u6709 $request\u3001$response\u3001$done\u3001$httpClient \u8FD9\u4E00\u5957\uFF0C\u78B0\u4E0D\u5230\u6587\u4EF6\u4E0E\u522B\u7684\u6269\u5C55\u3002" })]
+      });
+    }
+    const missing = view.scripts.filter((script) => !allowed.has(script.url)).map((script) => script.url);
+    const children = [
+      ui.list({
+        key: "scripts-list",
+        children: view.scripts.map((script) => {
+          const record = view.scriptRecords[script.id];
+          const run = stats.get(script.id);
+          const parts = [];
+          if (!allowed.has(script.url)) parts.push("\u6CA1\u8D34\u8FDB\u300C\u89C4\u5219\u96C6\u4E0E\u811A\u672C\u5730\u5740\u300D\uFF1A\u4E0D\u4E0B\u8F7D\u3001\u4E0D\u8DD1");
+          else if (record?.error) parts.push(`\u6CA1\u4E0B\u8F7D\u5230\uFF1A${record.error}`);
+          else if (record?.fetchedAt) parts.push(`${Math.max(1, Math.round(record.bytes / 1024))} KB \xB7 \u4E0B\u8F7D\u4E8E${formatAge(record.fetchedAt, Date.now())}`);
+          else parts.push("\u8FD8\u6CA1\u4E0B\u8F7D");
+          if (run) parts.push(`\u8DD1\u4E86 ${run.runs} \u6B21${run.failures > 0 ? ` \xB7 ${run.failures} \u6B21\u5931\u8D25` : ""}${run.timeouts > 0 ? ` \xB7 ${run.timeouts} \u6B21\u8D85\u65F6` : ""}${run.stuck ? " \xB7 \u5361\u4F4F\u4E86" : ""}`);
+          const ok2 = allowed.has(script.url) && record?.fetchedAt && !run?.stuck;
+          return ui.row({
+            key: `script:${script.id}`,
+            symbol: ok2 ? "curlybraces" : "exclamationmark.triangle",
+            title: script.name,
+            subtitle: clip2(`${parts.join(" \xB7 ")} \xB7 ${script.url}`, 240),
+            ...ok2 ? {} : { tint: "amber" }
+          });
+        })
+      })
+    ];
+    if (missing.length > 0) {
+      children.push(
+        ui.text({ key: "scripts-help", style: "footnote", text: `${missing.length} \u4E2A\u811A\u672C\u7684\u5730\u5740\u6765\u81EA\u4F60\u5BFC\u5165\u7684\u914D\u7F6E\uFF1AJarvis \u53EA\u4E0B\u8F7D\u3001\u53EA\u8FD0\u884C\u4F60\u4EB2\u624B\u8D34\u8FDB\u8BBE\u7F6E\u7684\u90A3\u4E9B\u3002\u590D\u5236\u4E0B\u9762\u8FD9\u4E9B\uFF0C\u8D34\u8FDB \u8BBE\u7F6E \xB7 \u6269\u5C55 \xB7\u300C\u4EE3\u7406\u300D\xB7\u300C\u89C4\u5219\u96C6\u4E0E\u811A\u672C\u5730\u5740\u300D\u3002` }),
+        ui.copy({ key: "scripts-copy", text: missing.join("\n"), label: "\u590D\u5236\u8FD9\u4E9B\u5730\u5740", variant: "chip" })
+      );
+    }
+    return ui.section({
+      key: "rewrite-scripts",
+      title: "\u811A\u672C",
+      trailing: `${view.scripts.length} \u4E2A`,
+      actions: [{ id: "update-scripts", title: "\u91CD\u65B0\u4E0B\u8F7D", symbol: "arrow.clockwise", disabled: busy || missing.length === view.scripts.length, onPress: () => void session2.updateScripts() }],
+      children
+    });
+  }
+  function logPanel(session2) {
+    const entries = session2.interceptLog.slice(-maximumLogRows).reverse();
+    const time = (at) => new Date(at).toTimeString().slice(0, 8);
+    const lines = entries.map((entry) => {
+      const who = entry.scriptID ?? entry.ruleID ?? entry.host ?? entry.source;
+      return `${time(entry.at)} ${entry.level === "error" ? "\u2715" : entry.level === "warn" ? "!" : "\xB7"} ${who} ${entry.message}`;
+    });
+    return ui.section({
+      key: "rewrite-log",
+      title: "\u62E6\u622A\u65E5\u5FD7",
+      trailing: session2.interceptLogDropped > 0 ? `\u4E22\u4E86 ${session2.interceptLogDropped} \u6761` : `${session2.interceptLog.length} \u6761`,
+      actions: [{ id: "clear-log", title: "\u6E05\u7A7A", symbol: "trash", disabled: session2.interceptLog.length === 0, onPress: () => session2.clearInterceptLog() }],
+      children: [
+        lines.length > 0 ? ui.text({ key: "rewrite-log-lines", style: "mono", text: lines.join("\n"), selectable: true }) : ui.text({ key: "rewrite-log-empty", style: "footnote", text: "\u811A\u672C\u7684 console.log\u3001\u89C4\u5219\u6CA1\u6539\u6210\u3001\u5BA2\u6237\u7AEF\u4E0D\u4FE1\u4EFB\u8BC1\u4E66\uFF0C\u90FD\u8BB0\u5728\u8FD9\u91CC\uFF08\u53EA\u5728\u7A97\u53E3\u5F00\u7740\u65F6\u6536\uFF09\u3002" })
+      ]
+    });
+  }
+
   // extensions/proxy/src/dashboard.ts
   var sidebarItems = [
     { value: "activity", title: "\u6D3B\u52A8", symbol: "waveform.path.ecg" },
     { value: "processes", title: "\u8FDB\u7A0B", symbol: "cpu" },
     { value: "policies", title: "\u7B56\u7565", symbol: "point.3.connected.trianglepath.dotted" },
-    { value: "rules", title: "\u89C4\u5219", symbol: "list.bullet.rectangle" }
+    { value: "rules", title: "\u89C4\u5219", symbol: "list.bullet.rectangle" },
+    { value: "rewrite", title: "\u6539\u5199", symbol: "wand.and.stars" }
   ];
   var dashboardModeTitles = { direct: "\u76F4\u63A5\u8FDE\u63A5", global: "\u5168\u5C40\u4EE3\u7406", rule: "\u89C4\u5219\u5224\u5B9A" };
   var maximumCards = 120;
-  var subtitleLimit = 120;
+  var subtitleLimit2 = 120;
   var connectionRows = 200;
   var processRows = 300;
   var ruleTableRows = 300;
@@ -5581,17 +7166,19 @@
         return ui.scroll({ key: "page:policies", children: policiesPage(session2, snapshot) });
       case "rules":
         return ui.scroll({ key: "page:rules", children: rulesPage(session2, snapshot) });
+      case "rewrite":
+        return ui.scroll({ key: "page:rewrite", children: rewritePage(session2, snapshot) });
       default:
         return ui.scroll({ key: "page:activity", children: activityPage(session2, snapshot) });
     }
   }
-  function clip(text, limit = subtitleLimit) {
+  function clip3(text, limit = subtitleLimit2) {
     return text.length <= limit ? text : `${text.slice(0, limit - 1)}\u2026`;
   }
   function pageHeader(session2, key, title, status, controls = []) {
     const message = session2.headerMessage(Date.now());
     const line = message ? { text: message.message, tint: message.ok ? "live" : "alert" } : status;
-    return layout.header({ key, title, subtitle: clip(line.text), ...line.tint ? { tint: line.tint } : {}, children: controls });
+    return layout.header({ key, title, subtitle: clip3(line.text), ...line.tint ? { tint: line.tint } : {}, children: controls });
   }
   function asPanel(node, title) {
     if (node.kind !== "section") return node;
@@ -6026,14 +7613,14 @@
       ]
     });
   }
-  function nodeCard(session2, key, title, detail, tint, selected, onPress) {
+  function nodeCard(session2, key, title, detail2, tint, selected, onPress) {
     return ui.card({
       key,
       ...selected ? { tint: "accent" } : {},
       onPress: session2.core.busy === null ? onPress : void 0,
       children: [
         ui.text({ key: `${key}:name`, style: "title", text: title, lines: 1 }),
-        ui.text({ key: `${key}:detail`, style: "footnote", text: selected ? `\u5DF2\u9009 \xB7 ${detail || "\u70B9\u4E00\u4E0B\u6D4B\u901F"}` : detail || "\u70B9\u4E00\u4E0B\u9009\u5B83\u5E76\u6D4B\u901F", lines: 1, ...tint ? { tint } : {} })
+        ui.text({ key: `${key}:detail`, style: "footnote", text: selected ? `\u5DF2\u9009 \xB7 ${detail2 || "\u70B9\u4E00\u4E0B\u6D4B\u901F"}` : detail2 || "\u70B9\u4E00\u4E0B\u9009\u5B83\u5E76\u6D4B\u901F", lines: 1, ...tint ? { tint } : {} })
       ]
     });
   }
@@ -6292,6 +7879,7 @@
         const wantedKernel = wantsTunnel(snapshot.preferences) ? "tunnel" : "daemon";
         const restart = restartReasons(snapshot.control, snapshot.preferences, wantedKernel);
         const reload = reloadReasons(snapshot.control, snapshot.preferences, nodesDigest(snapshot.nodes), snapshot.rulesDigest);
+        if (snapshot.control && snapshot.interceptDigest !== snapshot.control.interceptDigest) reload.push("MITM \u4E0E\u6539\u5199\u6539\u8FC7");
         if (restart.length > 0) {
           out.push(
             ui.note({
@@ -6552,7 +8140,7 @@
           ui.text({
             key: "surge-hint",
             style: "footnote",
-            text: "\u6311\u4E00\u4EFD Surge \u7684 .conf\uFF1A[Rule] \u91CC\u7684\u57DF\u540D\u3001IP\u3001GEOIP\u3001\u8FDB\u7A0B\u3001\u903B\u8F91\u89C4\u5219\u4E0E\u5916\u90E8\u89C4\u5219\u96C6\uFF0C[Proxy Group] \u7684\u7B56\u7565\u7EC4\uFF0C[General] \u91CC TUN \u76F8\u5173\u7684\u51E0\u9879\uFF08tun-excluded-routes\u3001bypass-tun\u3001always-real-ip\u3001dns-server\u3001skip-proxy\uFF09\u4E0E [Host] \u90FD\u4F1A\u8F6C\u6210 sing-box\u3002USER-AGENT\u3001URL Rewrite\u3001MITM\u3001Script \u8F6C\u4E0D\u4E86\uFF0C\u5BFC\u5165\u540E\u9010\u7C7B\u5217\u51FA\u6765\u3002\u8282\u70B9\u4ECD\u7136\u6765\u81EA\u8BA2\u9605\u3002"
+            text: "\u6311\u4E00\u4EFD Surge \u7684 .conf\uFF1A[Rule] \u91CC\u7684\u57DF\u540D\u3001IP\u3001GEOIP\u3001\u8FDB\u7A0B\u3001\u903B\u8F91\u89C4\u5219\u4E0E\u5916\u90E8\u89C4\u5219\u96C6\uFF0C[Proxy Group] \u7684\u7B56\u7565\u7EC4\uFF0C[General] \u91CC TUN \u76F8\u5173\u7684\u51E0\u9879\uFF08tun-excluded-routes\u3001bypass-tun\u3001always-real-ip\u3001dns-server\u3001skip-proxy\uFF09\u4E0E [Host] \u90FD\u4F1A\u8F6C\u6210 sing-box\uFF1B[MITM]\u3001[URL Rewrite]\u3001[Header Rewrite]\u3001[Body Rewrite]\u3001[Map Local]\u3001[Script] \u8F6C\u7ED9 Jarvis \u7684\u62E6\u622A\u5668\uFF08\u7A97\u53E3\u300C\u6539\u5199\u300D\u9875\uFF09\u3002USER-AGENT \u8FD9\u7C7B\u8F6C\u4E0D\u4E86\u7684\u5BFC\u5165\u540E\u9010\u7C7B\u5217\u51FA\u6765\u3002\u8282\u70B9\u4ECD\u7136\u6765\u81EA\u8BA2\u9605\uFF0C\u914D\u7F6E\u91CC\u7684 CA \u8BC1\u4E66\u4E0E\u53E3\u4EE4\u4E0D\u8BFB\u3002"
           })
         ]
       });
@@ -6568,8 +8156,15 @@
         value: `\u4E0D\u8FDB TUN \u7684\u8DEF\u7531 ${surge.general.tunExcludedRoutes.length + surge.general.bypassTun.length} \u6761 \xB7 \u771F\u5B9E IP \u57DF\u540D ${surge.general.alwaysRealIP.length} \u4E2A \xB7 DNS ${surge.general.dnsServers.join("\u3001") || "\u9ED8\u8BA4"}`
       })
     ];
+    const rewrite = report.rewrite;
+    if (rewrite) {
+      const counts = Object.entries(rewrite.counts).filter(([, count]) => count > 0).map(([kind, count]) => `${rewriteKindTitles[kind]} ${count}`).join(" \xB7 ");
+      children.push(ui.readout({ key: "surge-rewrite", label: "\u6539\u5199", value: `MITM ${rewrite.mitmHosts} \u4E2A\u57DF\u540D${counts ? ` \xB7 ${counts}` : ""}${rewrite.scripts > 0 ? ` \xB7 ${rewrite.scripts} \u4E2A\u811A\u672C\u6587\u4EF6` : ""}` }));
+    } else if (rewrite === void 0) {
+      children.push(ui.text({ key: "surge-rewrite-legacy", style: "footnote", text: "\u8FD9\u4EFD\u5BFC\u5165\u65E9\u4E8E MITM \u4E0E\u6539\u5199\uFF1A\u91CD\u65B0\u5BFC\u5165\u4E00\u6B21\u5C31\u5E26\u4E0A [MITM]\u3001[URL Rewrite]\u3001[Script] \u8FD9\u51E0\u6BB5\u3002" }));
+    }
     if (!snapshot.preferences.useSurgeRules) {
-      children.push(ui.text({ key: "surge-off", style: "footnote", tint: "alert", text: "\u8BBE\u7F6E\u91CC\u300C\u4F7F\u7528\u5BFC\u5165\u7684 Surge \u89C4\u5219\u300D\u5173\u7740\uFF1A\u6B64\u523B\u7528\u7684\u662F\u5185\u7F6E\u89C4\u5219\u3002" }));
+      children.push(ui.text({ key: "surge-off", style: "footnote", tint: "alert", text: "\u8BBE\u7F6E\u91CC\u300C\u4F7F\u7528\u5BFC\u5165\u7684 Surge \u89C4\u5219\u300D\u5173\u7740\uFF1A\u6B64\u523B\u7528\u7684\u662F\u5185\u7F6E\u89C4\u5219\uFF0C\u5BFC\u5165\u7684 MITM \u4E0E\u6539\u5199\u4E5F\u4E0D\u7528\u3002" }));
     }
     if (surge.ruleSets.length > 0) {
       const records = new Map(snapshot.ruleSetRecords.map((record) => [record.tag, record]));
@@ -6581,14 +8176,14 @@
           children: surge.ruleSets.map((ref) => {
             const record = records.get(ref.tag);
             const name = ref.url.split("/").pop() || ref.host;
-            const subtitle = !allowed.has(ref.url) ? "\u6CA1\u8D34\u8FDB\u300C\u89C4\u5219\u96C6\u5730\u5740\u300D\uFF1A\u8FD9\u4E00\u7EC4\u89C4\u5219\u6682\u65F6\u8DF3\u8FC7" : record?.error ? `\u6CA1\u62C9\u5230\uFF1A${record.error}` : record?.fetchedAt ? `${record.total} \u6761 \xB7 \u62C9\u4E8E${formatAge(record.fetchedAt, Date.now())}${record.skipped > 0 ? ` \xB7 ${record.skipped} \u6761\u8F6C\u4E0D\u4E86` : ""}` : "\u8FD8\u6CA1\u62C9";
+            const subtitle = !allowed.has(ref.url) ? "\u6CA1\u8D34\u8FDB\u300C\u89C4\u5219\u96C6\u4E0E\u811A\u672C\u5730\u5740\u300D\uFF1A\u8FD9\u4E00\u7EC4\u89C4\u5219\u6682\u65F6\u8DF3\u8FC7" : record?.error ? `\u6CA1\u62C9\u5230\uFF1A${record.error}` : record?.fetchedAt ? `${record.total} \u6761 \xB7 \u62C9\u4E8E${formatAge(record.fetchedAt, Date.now())}${record.skipped > 0 ? ` \xB7 ${record.skipped} \u6761\u8F6C\u4E0D\u4E86` : ""}` : "\u8FD8\u6CA1\u62C9";
             return ui.row({ key: `rule-set:${ref.tag}`, symbol: record?.fetchedAt ? "checklist" : "exclamationmark.triangle", title: name, subtitle, ...record?.fetchedAt ? {} : { tint: "amber" } });
           })
         })
       );
       if (missing.length > 0) {
         children.push(
-          ui.text({ key: "rule-sets-help", style: "footnote", text: `${missing.length} \u4E2A\u5916\u90E8\u89C4\u5219\u96C6\u8981\u8054\u7F51\u62C9\uFF0C\u5730\u5740\u6765\u81EA\u4F60\u6311\u7684\u6587\u4EF6\u2014\u2014Jarvis \u53EA\u653E\u884C\u4F60\u4EB2\u624B\u586B\u8FDB\u8BBE\u7F6E\u7684\u5730\u5740\u3002\u590D\u5236\u4E0B\u9762\u8FD9\u4E9B\uFF0C\u8D34\u8FDB \u8BBE\u7F6E \xB7 \u6269\u5C55 \xB7\u300C\u4EE3\u7406\u300D\xB7\u300C\u89C4\u5219\u96C6\u5730\u5740\u300D\uFF08\u4E00\u6B21\u8D34\u591A\u884C\u4F1A\u62C6\u6210\u591A\u6761\uFF09\u3002` }),
+          ui.text({ key: "rule-sets-help", style: "footnote", text: `${missing.length} \u4E2A\u5916\u90E8\u89C4\u5219\u96C6\u8981\u8054\u7F51\u62C9\uFF0C\u5730\u5740\u6765\u81EA\u4F60\u6311\u7684\u6587\u4EF6\u2014\u2014Jarvis \u53EA\u653E\u884C\u4F60\u4EB2\u624B\u586B\u8FDB\u8BBE\u7F6E\u7684\u5730\u5740\u3002\u590D\u5236\u4E0B\u9762\u8FD9\u4E9B\uFF0C\u8D34\u8FDB \u8BBE\u7F6E \xB7 \u6269\u5C55 \xB7\u300C\u4EE3\u7406\u300D\xB7\u300C\u89C4\u5219\u96C6\u4E0E\u811A\u672C\u5730\u5740\u300D\uFF08\u4E00\u6B21\u8D34\u591A\u884C\u4F1A\u62C6\u6210\u591A\u6761\uFF09\u3002` }),
           ui.copy({ key: "rule-sets-copy", text: missing.join("\n"), label: "\u590D\u5236\u8FD9\u4E9B\u5730\u5740", variant: "chip" })
         );
       }
@@ -6743,6 +8338,7 @@
   }
 
   // extensions/proxy/src/session.ts
+  var maximumInterceptLog = 200;
   var legacyViews = {
     nodes: "policies",
     subscriptions: "policies",
@@ -6819,6 +8415,17 @@
       this.history = { upload: [], download: [] };
       /** 「规则」页里读到的当前页面；没读过为 `null`。 */
       this.currentPage = null;
+      /** 「改写」页：规则表里选中的那一条；没选为 `null`。 */
+      this.rewriteSelection = null;
+      /** 「改写」页「添加一条」选的是哪一段（`host` = MITM 域名）。 */
+      this.rewriteKind = "url";
+      /** 「添加一条」框里的字。 */
+      this.rewriteInput = "";
+      /** 拦截日志（最新的在后，窗口开着时订阅）。 */
+      this.interceptLog = [];
+      /** 拦截日志丢了多少条（宿主节流丢的最旧的，加上这里超过上限丢的）。 */
+      this.interceptLogDropped = 0;
+      this.unwatchIntercept = null;
       this.sample = null;
       /** 上一次看到的订阅地址（换行拼起来）；还没看过为 `null`。 */
       this.knownSubscriptions = null;
@@ -6846,8 +8453,20 @@
       if (this.surface === "window") {
         await this.loadLogs();
         await this.loadDashboard(true);
+        this.watchIntercept();
       }
       void this.loop(generation);
+    }
+    /** 订阅拦截日志（窗口开着、授权了拦截代理时）：页面关了就退订。 */
+    watchIntercept() {
+      if (this.unwatchIntercept || !this.snapshot?.granted.includes(interceptCapability)) return;
+      this.unwatchIntercept = jarvis.intercept.watch((event) => {
+        this.interceptLogDropped += event.dropped ?? 0;
+        const merged = [...this.interceptLog, ...event.entries];
+        if (merged.length > maximumInterceptLog) this.interceptLogDropped += merged.length - maximumInterceptLog;
+        this.interceptLog = merged.slice(-maximumInterceptLog);
+        if (this.surface === "window" && this.view === "rewrite") jarvis.ui.update();
+      });
     }
     deactivate() {
       this.generation += 1;
@@ -6857,6 +8476,8 @@
       this.unobserveTunnel = null;
       this.unwatch?.();
       this.unwatch = null;
+      this.unwatchIntercept?.();
+      this.unwatchIntercept = null;
       this.sample = null;
       this.rate = null;
       this.reading = null;
@@ -6864,13 +8485,17 @@
       this.meter.reset();
     }
     /**
-     * 偏好变了：重读、重画；「规则集地址」变了就去拉一遍。
+     * 偏好变了：重读、重画；「规则集与脚本地址」变了就去拉一遍。
      * 「增强模式」被设置页改了时换内核的是后台会话（它常驻、只有它一处换，见 `Background.onPreferencesChanged`），这里只跟着重画。
      * @param changes 变了的几项。
      */
     async onPreferencesChanged(changes) {
       if ("ruleSets" in changes && this.snapshot?.granted.includes("network.https")) {
         const result = await this.core.updateRuleSets();
+        if (result.message) this.setMessage(result);
+      }
+      if ("ruleSets" in changes && this.snapshot?.granted.includes("network.https")) {
+        const result = await this.core.updateScripts();
         if (result.message) this.setMessage(result);
       }
       await this.refresh();
@@ -7122,6 +8747,101 @@
       jarvis.ui.update();
       if (view === "processes") await this.loadLogs();
       if (view === "rules" || view === "activity") await this.loadDashboard(false);
+      if (view === "rewrite") this.watchIntercept();
+    }
+    // MARK: 改写页（M-16）
+    /**
+     * 拨 MITM 与改写的开关（存储里的那一项，不是偏好）。还没授权时先要授权。
+     * @param on 开不开。
+     */
+    setMitm(on) {
+      return this.run(async () => {
+        if (on && !this.snapshot?.granted.includes(interceptCapability)) {
+          const result = await jarvis.permissions.request([interceptCapability]);
+          if (!result.granted.includes(interceptCapability)) return { ok: false, message: "\u6CA1\u6709\u6388\u6743\uFF1AMITM \u4E0E\u6539\u5199\u8981\u4F60\u5728\u6388\u6743\u5C4F\u4E0A\u70B9\u5934" };
+          this.watchIntercept();
+        }
+        return this.core.setMitm(on);
+      });
+    }
+    /** 让这台 Mac 信任本机证书（系统弹一次密码框）。 */
+    trustCertificate() {
+      return this.run(() => this.core.trustCertificate());
+    }
+    /** 撤销信任。 */
+    untrustCertificate() {
+      return this.run(() => this.core.untrustCertificate());
+    }
+    /**
+     * 规则表里选一条（再点一次取消选中）。
+     * @param id 条目 id。
+     */
+    selectRewrite(id) {
+      this.rewriteSelection = this.rewriteSelection === id ? null : id;
+      jarvis.ui.update();
+    }
+    /**
+     * 「添加一条」换一段。
+     * @param kind 哪一段。
+     */
+    setRewriteKind(kind) {
+      this.rewriteKind = kind;
+      jarvis.ui.update();
+    }
+    /**
+     * 「添加一条」框里的字。
+     * @param value 字。
+     */
+    setRewriteInput(value) {
+      this.rewriteInput = value;
+    }
+    /** 按此刻选的那一段加一条；加上了清空输入框。 */
+    addRewrite() {
+      return this.run(async () => {
+        const line = this.rewriteInput;
+        const result = this.rewriteKind === "host" ? await this.core.addMitmHost(line) : await this.core.addRewrite(this.rewriteKind, line);
+        if (result.ok) this.rewriteInput = "";
+        return result;
+      });
+    }
+    /**
+     * 停用 / 启用一条。
+     * @param id 条目 id。
+     * @param enabled 开不开。
+     */
+    setRewriteEnabled(id, enabled) {
+      return this.run(() => this.core.setRewriteEnabled(id, enabled));
+    }
+    /**
+     * 删掉一条手动加的。
+     * @param id 条目 id。
+     */
+    removeRewrite(id) {
+      return this.run(async () => {
+        const result = await this.core.removeRewrite(id);
+        if (result.ok && this.rewriteSelection === id) this.rewriteSelection = null;
+        return result;
+      });
+    }
+    /**
+     * 从 MITM 名单里删一个域名。
+     * @param host 域名。
+     */
+    removeMitmHost(host) {
+      return this.run(() => this.core.removeMitmHost(host));
+    }
+    /** 重新下载全部脚本。 */
+    updateScripts() {
+      return this.run(async () => {
+        const result = await this.core.updateScripts({ force: true });
+        return result.message ? result : { ok: true, message: "\u6CA1\u6709\u8981\u4E0B\u8F7D\u7684\u811A\u672C" };
+      });
+    }
+    /** 清空拦截日志（只清这一页留着的，宿主那边不存）。 */
+    clearInterceptLog() {
+      this.interceptLog = [];
+      this.interceptLogDropped = 0;
+      jarvis.ui.update();
     }
     /** 展开 / 收起工具箱「订阅」那一段的地址列表。 */
     toggleManageSubscriptions() {
@@ -7275,8 +8995,9 @@
      * @param id 命令 id。
      */
     async command(id) {
-      this.view = "rules";
+      this.view = id === "rewrite" ? "rewrite" : "rules";
       void this.loadDashboard(false);
+      if (this.view === "rewrite") this.watchIntercept();
       jarvis.ui.update();
       if (id === "import-surge") await this.importSurge();
     }
@@ -7336,7 +9057,9 @@
       toggle: (context) => background.command(context),
       // 菜单栏「导入 Surge 配置」「规则」：窗口命令跑在前台会话——挑文件要用户在场。
       "import-surge": () => session.command("import-surge"),
-      rules: () => session.command("rules")
+      rules: () => session.command("rules"),
+      // MITM 与改写（jarvis-mac `specs/20261129-232136-proxy-mitm-rewrite-scripts` M-16）：落在窗口的「改写」页。
+      rewrite: () => session.command("rewrite")
     }
   });
 })();
